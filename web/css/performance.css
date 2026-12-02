@@ -1,0 +1,44 @@
+.abg-performance {
+  position: fixed;
+  inset: 1rem 1rem auto auto;
+  z-index: 1000;
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  margin: 0;
+  padding: 1rem;
+  color: var(--input-text, #eee);
+  background: var(--comfy-menu-bg, #252525);
+  border: 1px solid var(--border-color, #555);
+  border-radius: 8px;
+}
+
+.abg-performance header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.abg-performance h2,
+.abg-performance h3 {
+  margin: .4rem 0;
+}
+
+.abg-performance section {
+  margin-top: 1rem;
+}
+
+.abg-performance textarea {
+  display: block;
+  width: 100%;
+  margin-top: .5rem;
+  resize: vertical;
+}
+
+.abg-performance button {
+  margin: .15rem 0;
+}
+
+.abg-performance [role="status"] {
+  margin-bottom: 0;
+}

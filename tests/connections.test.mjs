@@ -98,7 +98,6 @@ test('follows fan-out into a subgraph and boundary links back to the parent', ()
 
 test('history retraces cross-graph jumps and opens the subgraph through its host', async (t) => {
   const { root, child, host, source, helper } = graphFixture();
-  t.mock.method(globalThis, 'setTimeout', (callback) => queueMicrotask(callback));
   const originalFrame = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = queueMicrotask;
   t.after(() => {
@@ -296,4 +295,42 @@ test('Get/Set ignores unrelated nodes, reports unresolved channels, and honors l
   childGet.findSetter = () => localSet;
   assert.equal(setGetPairings(child, childGet).rows[0].targets[0].id, localSet.id);
   assert.deepEqual(setGetPairings(root, rootSet).rows.map((row) => row.targets[0].id), [2]);
+});
+
+test('performance refreshes coalesce only while enabled and can be canceled', async (t) => {
+  const { coalesceRefresh, setPerformanceEnabled } = await import('../web/js/performance-state.mjs');
+  const frames = new Map();
+  let nextFrame = 0;
+  globalThis.requestAnimationFrame = (callback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  };
+  globalThis.cancelAnimationFrame = (id) => frames.delete(id);
+  t.after(() => {
+    setPerformanceEnabled(false);
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+
+  let reads = 0;
+  const refresh = coalesceRefresh(() => reads++);
+  refresh();
+  refresh();
+  assert.equal(reads, 2);
+  setPerformanceEnabled(true);
+  refresh();
+  refresh();
+  assert.equal(frames.size, 1);
+  const [id, callback] = frames.entries().next().value;
+  frames.delete(id);
+  callback();
+  assert.equal(reads, 3);
+  refresh();
+  refresh.cancel();
+  assert.equal(frames.size, 0);
+  refresh();
+  setPerformanceEnabled(false);
+  refresh();
+  assert.equal(frames.size, 0);
+  assert.equal(reads, 4);
 });

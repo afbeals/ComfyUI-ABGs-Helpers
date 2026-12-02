@@ -3,6 +3,7 @@ import { findNode, navigateToNode, nodeConnections, nodeTitle, selectedNode } fr
 import { inactiveMode } from './connections-inactive.mjs';
 import { createLinkHighlighter } from './connections-highlight.mjs';
 import { createNavigator, targetLabel } from './connections-navigation.mjs';
+import { coalesceRefresh } from './performance-state.mjs';
 import { setGetPairings, visiblePairingEndpoint } from './connections-set-get.mjs';
 
 const tabId = 'abg-node-connections-tab';
@@ -151,7 +152,10 @@ function drawConnections(container) {
     return entry;
   }
 
-  function refresh() {
+  const refresh = coalesceRefresh(render);
+
+  function render() {
+    if (!container.isConnected || container.hidden) return;
     const canvas = app.canvas;
     const graph = canvas?.graph;
     const node = selectedNode(canvas);
@@ -327,6 +331,7 @@ function nativeInspector() {
         }
         previousTab = undefined;
         clearInterval(timer);
+        refresh.cancel();
         timer = undefined;
       }
     }
@@ -397,6 +402,7 @@ function nativeInspector() {
 
 function setupSidebar() {
   let timer;
+  let refresh;
   const manager = app.extensionManager;
   if (typeof manager?.registerSidebarTab === 'function') {
     manager.registerSidebarTab({
@@ -407,16 +413,18 @@ function setupSidebar() {
       type: 'custom',
       render(container) {
         clearInterval(timer);
+        refresh?.cancel();
         const panel = element('div', 'abg-connections');
         panel.tabIndex = -1;
         container.replaceChildren(panel);
-        const refresh = drawConnections(panel);
+        refresh = drawConnections(panel);
         refresh();
         timer = setInterval(refresh, 200);
       },
       destroy() {
         highlighter.clearHighlight();
         clearInterval(timer);
+        refresh?.cancel();
       },
     });
   }
@@ -441,6 +449,7 @@ function openDialog() {
   dialog.addEventListener('close', () => {
     highlighter.clearHighlight();
     clearInterval(timer);
+    refresh.cancel();
     dialog.remove();
   }, { once: true });
   // A nonmodal window lets users keep selecting nodes on the canvas.
