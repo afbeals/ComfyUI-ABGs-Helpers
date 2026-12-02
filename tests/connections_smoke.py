@@ -108,6 +108,44 @@ if (location.search.includes('skip')) {
   canvas.setDirty();
   window.changeIntermediateMode = (mode) => { save.mode = mode; };
 }
+if (location.search.includes('set-get')) {
+  loader.type = 'SetNode';
+  loader.title = 'Set ref_image';
+  loader.widgets = [{value: 'ref_image'}];
+  loader.findGetters = () => [save, inside];
+  loader.outputs = [];
+  save.type = 'GetNode';
+  save.title = 'Get ref_image';
+  save.widgets = [{value: 'ref_image'}];
+  save.findSetter = () => loader;
+  save.inputs = [];
+  save.outputs = [];
+  preview.title = 'Image Tools';
+  preview.inputs = [];
+  const inside = {id: 7, type: 'GetNode', title: 'Get ref_image',
+    widgets: [{value: 'ref_image'}], findSetter: () => loader, boundingRect: [95,30,50,78]};
+  graph.nodes = [loader, save, preview];
+  const child = {rootGraph: graph, nodes: [inside], getNodeById: (id) => id === 7 ? inside : null};
+  preview.subgraph = child;
+  delete links[9];
+  delete links[10];
+  const select = legacy ? (node) => canvas.selectNode(node) : (node) => canvas.selectItems([node]);
+  select(loader);
+  canvas.setGraph = (next) => {
+    canvas.graph = next;
+    if (legacy) canvas.selected_nodes = {};
+    else canvas.selectedItems = new Set();
+  };
+  canvas.openSubgraph = (next, fromNode) => {
+    const closingGraph = canvas.graph;
+    canvas.setGraph(next);
+    canvas.canvas.dispatchEvent(new CustomEvent('subgraph-opened', {
+      detail: {subgraph: next, closingGraph, fromNode},
+    }));
+  };
+  window.renameGetter = (value) => { save.widgets[0].value = value; };
+  canvas.setDirty();
+}
 window.enableWireStyle = (mode, marker) => {
   canvas.links_render_mode = mode;
   canvas.linkMarkerShape = marker;
@@ -322,6 +360,30 @@ async def run():
                     assert result["scale"] < 1
                     assert result["offset"] != [0, 0]
                 await expect(panel.get_by_text("Preview Image · Node #3", exact=True)).to_be_visible()
+                await page.close()
+
+            for mode in ("modern", "legacy"):
+                page = await browser.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                await page.goto(f"http://127.0.0.1:{port}/?{mode}&set-get")
+                await page.get_by_role("tab", name="Connections").click()
+                panel = page.get_by_role("tabpanel", name="Connections")
+                await expect(panel.get_by_role("heading", name="Get/Set pairings (2)")).to_be_visible()
+                await expect(panel.get_by_text("Channel · ref_image", exact=True)).to_be_visible()
+                await panel.get_by_role("button", name="Get ref_image Node #2", exact=True).click()
+                await page.wait_for_function("window.rgba(4, 41)[3] > 0 && window.rgba(91, 65)[3] > 0")
+                assert await page.evaluate("window.rgba(70, 50)[3]") == 0
+                await page.evaluate("window.renameGetter('other_image')")
+                await expect(panel.get_by_role("heading", name="Get/Set pairings (1)")).to_be_visible()
+                await expect(page.locator(".abg-connections-overlay")).to_have_count(0)
+                await panel.get_by_role("button", name="Get ref_image Node #7 · Image Tools", exact=True).click()
+                await page.wait_for_function("window.rgba(4, 41)[3] > 0 && window.rgba(181, 105)[3] > 0")
+                await panel.get_by_role("button", name="Go to Get ref_image · Image Tools, node #7").click()
+                await expect(panel.get_by_text("Get ref_image · Node #7", exact=True)).to_be_visible()
+                await panel.get_by_role("button", name="Go to Set ref_image, node #1").click()
+                await expect(panel.get_by_text("Set ref_image · Node #1", exact=True)).to_be_visible()
+                assert not errors, errors
                 await page.close()
 
             page = await browser.new_page()

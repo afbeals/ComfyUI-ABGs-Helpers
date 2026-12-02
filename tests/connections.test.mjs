@@ -4,6 +4,7 @@ import test from 'node:test';
 import { navigateToNode, nodeConnections, selectedNode } from '../web/js/connections-graph.mjs';
 
 import { inactiveProjection } from '../web/js/connections-inactive.mjs';
+import { setGetPairings, visiblePairingEndpoint } from '../web/js/connections-set-get.mjs';
 import { styledSegment } from '../web/js/connections-link-style.mjs';
 import { frameBounds } from '../web/js/connections-viewport.mjs';
 import { createLinkHighlighter } from '../web/js/connections-highlight.mjs';
@@ -243,4 +244,56 @@ test('frames endpoints within the visible canvas without modifying the selected 
   assert.equal(frameBounds(canvas, bounds), true);
   assert.equal(canvas.ds.scale, 0.96);
   assert.deepEqual([...canvas.selectedItems], [node]);
+});
+
+function setGetFixture() {
+  const name = 'ref_image';
+  const makeSet = (id) => ({ id, type: 'SetNode', widgets: [{ value: name }], findGetters: () => [] });
+  const makeGet = (id, setter) => ({ id, type: 'GetNode', widgets: [{ value: name }], findSetter: () => setter });
+  const graph = (nodes) => ({ nodes, getNodeById: (id) => nodes.find((node) => node.id === id) });
+  const rootSet = makeSet(1);
+  const localGet = makeGet(2, rootSet);
+  const childGet = makeGet(3, rootSet);
+  const child = graph([childGet]);
+  const childHost = { id: 4, title: 'Image Tools', subgraph: child };
+  const siblingSet = makeSet(5);
+  const siblingGet = makeGet(6, siblingSet);
+  const sibling = graph([siblingSet, siblingGet]);
+  const siblingHost = { id: 7, title: 'Other Tools', subgraph: sibling };
+  const root = graph([rootSet, localGet, childHost, siblingHost]);
+  child.rootGraph = root;
+  sibling.rootGraph = root;
+  return {
+    root: { graph: root, path: [] },
+    child: { graph: child, path: [{ graph: root, host: childHost }] },
+    sibling: { graph: sibling, path: [{ graph: root, host: siblingHost }] },
+    rootSet, localGet, childGet, siblingSet, siblingGet, childHost,
+  };
+}
+
+test('Get/Set pairs use the getter’s resolved Set and preserve its subgraph instance', () => {
+  const { root, child, sibling, rootSet, localGet, childGet, siblingSet, siblingGet, childHost } = setGetFixture();
+  const rows = setGetPairings(root, rootSet).rows;
+  assert.deepEqual(rows.map((row) => row.targets[0].id), [localGet.id, childGet.id]);
+  assert.deepEqual(rows[1].targets[0], { ...child, id: childGet.id });
+  assert.equal(setGetPairings(child, childGet).rows[0].targets[0].id, rootSet.id);
+  assert.equal(setGetPairings(sibling, siblingGet).rows[0].targets[0].id, siblingSet.id);
+  assert.equal(visiblePairingEndpoint(root, rows[0].targets[0]), localGet);
+  assert.equal(visiblePairingEndpoint(root, rows[1].targets[0]), childHost);
+  assert.equal(visiblePairingEndpoint(child, { ...root, id: rootSet.id }), null);
+});
+
+test('Get/Set ignores unrelated nodes, reports unresolved channels, and honors local precedence', () => {
+  const { root, child, rootSet, childGet } = setGetFixture();
+  assert.equal(setGetPairings(root, { type: 'GetNode', widgets: [{ value: 'ref_image' }] }), null);
+  childGet.findSetter = () => undefined;
+  assert.equal(setGetPairings(child, childGet).message, 'No matching Set in scope.');
+
+  const localSet = { ...rootSet, id: 8 };
+  child.graph.nodes.push(localSet);
+  childGet.findSetter = () => rootSet;
+  assert.equal(setGetPairings(child, childGet).message, 'Multiple matching Sets are in scope.');
+  childGet.findSetter = () => localSet;
+  assert.equal(setGetPairings(child, childGet).rows[0].targets[0].id, localSet.id);
+  assert.deepEqual(setGetPairings(root, rootSet).rows.map((row) => row.targets[0].id), [2]);
 });

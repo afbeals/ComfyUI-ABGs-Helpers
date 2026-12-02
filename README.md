@@ -17,6 +17,8 @@ Model Analytics was migrated from [ComfyUI-ABG-Model-Analytics](https://github.c
 
 **Skip inactive nodes** switches the current canvas and Connections list to a view that omits wires touching muted or bypassed nodes. Dashed shortcuts link compatible upstream and downstream ports where the original wiring supports a path. Shortcuts through muted nodes are marked **Visual only** in the list. The toggle changes the display without editing the graph or execution. Turn it off to inspect the original wires. Shortcuts and marked links follow your Straight, Linear, or Spline link setting and draw the selected midpoint marker.
 
+For KJNodes **Get** and **Set** nodes, **Get/Set pairings** shows the channel and its matching nodes. Select a row to outline the endpoints visible on the current canvas. If a Get is inside a child subgraph, the outline marks the subgraph node on the parent canvas. **Go to** opens the paired node, including across subgraphs. Pairing indicators add no wires to the canvas or workflow.
+
 Connections reads the same workflow graph with Nodes 2.0 enabled or disabled. If your frontend has a different inspector or the inspector is closed, open **Node Connections** from the sidebar, Extensions menu, or node context menu. For a shared subgraph with multiple instances, enter through the instance you want to trace so the tab can identify its parent connections.
 
 ## ABG Model Analytics

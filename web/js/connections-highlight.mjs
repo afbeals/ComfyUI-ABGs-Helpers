@@ -180,6 +180,7 @@ export function createLinkHighlighter(getCanvas) {
   const marksByGraph = new Map();
   let root;
   let transient;
+  let pairing;
   let overlay;
   let frame;
   let canvasElement;
@@ -293,7 +294,9 @@ export function createLinkHighlighter(getCanvas) {
       root = nextRoot;
       marksByGraph.clear();
       transient = undefined;
+      pairing = undefined;
     }
+    if (pairing && (pairing.graph !== graph || pairing.node !== selectedNode(canvas))) pairing = undefined;
     if (transient && (transient.graph !== graph || transient.node !== selectedNode(canvas))) transient = undefined;
     return { canvas, graph };
   }
@@ -323,7 +326,7 @@ export function createLinkHighlighter(getCanvas) {
     const focused = [...marks.values()].some((mark) => mark.focused);
     applyFocus(focused ? canvas : undefined);
     const shortcuts = projection?.shortcuts;
-    const needsOverlay = marks.size || (!focused && shortcuts?.size);
+    const needsOverlay = marks.size || pairing || (!focused && shortcuts?.size);
     if (needsOverlay && frame === undefined) frame = requestAnimationFrame(draw);
     if (!needsOverlay) {
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -331,13 +334,13 @@ export function createLinkHighlighter(getCanvas) {
       overlay?.remove();
       overlay = undefined;
     }
-    return { canvas, graph, marks, focused, projection, skipInactive };
+    return { canvas, graph, marks, focused, projection, skipInactive, pairing };
   }
 
   function draw() {
     frame = undefined;
-    const { canvas, graph, marks, focused, projection } = sync();
-    if (!marks.size && !projection?.shortcuts.size) return;
+    const { canvas, graph, marks, focused, projection, pairing } = sync();
+    if (!marks.size && !pairing && !projection?.shortcuts.size) return;
     const base = canvas.canvas;
     const scale = canvas.ds?.scale;
     const offset = canvas.ds?.offset;
@@ -369,27 +372,45 @@ export function createLinkHighlighter(getCanvas) {
       }
     }
     const endpoints = new Map();
+    function outline(node, color) {
+      if (!node) return;
+      if (!endpoints.has(node)) endpoints.set(node, new Set());
+      endpoints.get(node).add(color);
+    }
     for (const { link, color } of marks.values()) {
       drawWire(ctx, canvas, graph, link, color, scale, pixelRatio);
       for (const id of [link.origin_id, link.target_id]) {
-        const node = endpointNode(graph, id);
-        if (!node) continue;
-        if (!endpoints.has(node)) endpoints.set(node, new Set());
-        endpoints.get(node).add(color);
+        outline(endpointNode(graph, id), color);
       }
+    }
+    if (pairing) {
+      outline(pairing.node, pairing.color);
+      outline(pairing.endpoint, pairing.color);
     }
     drawEndpoints(ctx, endpoints, scale, pixelRatio);
   }
 
-  function newMark(graph, link) {
+  function nextColor(graph) {
     const used = new Set([...activeMarks(graph).values()].map((mark) => mark.color));
     let index = 0;
+    if (pairing?.graph === graph) used.add(pairing.color);
     while (used.has(connectionColor(index))) index++;
-    return { color: connectionColor(index), signature: wireSignature(link) };
+    return connectionColor(index);
+  }
+
+  function newMark(graph, link) {
+    return { color: nextColor(graph), signature: wireSignature(link) };
   }
 
   return {
     sync,
+    togglePairing(graph, node, id, endpoint) {
+      const { canvas, graph: activeGraph } = current();
+      if (graph !== activeGraph || node !== selectedNode(canvas)) return;
+      transient = undefined;
+      pairing = pairing?.id === id ? undefined : { graph, node, id, endpoint, color: nextColor(graph) };
+      sync();
+    },
     frameMarked() {
       const { canvas, graph, marks } = sync();
       return frameBounds(canvas, boundsOfMarkedWires(graph, marks));
@@ -420,6 +441,7 @@ export function createLinkHighlighter(getCanvas) {
       const hasTransientHighlight = transient?.id === id && transient.graph === graph;
       const style = active ? { color: active.color, signature: active.signature } : newMark(graph, link);
       if (mode === 'highlight') {
+        pairing = undefined;
         transient = hasTransientHighlight ? undefined : { ...style, graph, node, id };
       } else {
         const marks = marksByGraph.get(graph) ?? new Map();
@@ -444,15 +466,17 @@ export function createLinkHighlighter(getCanvas) {
     },
     clearHighlight() {
       transient = undefined;
+      pairing = undefined;
       sync();
     },
     clear() {
       marksByGraph.clear();
       transient = undefined;
+      pairing = undefined;
       sync();
     },
     hasMarks() {
-      return Boolean(transient) || marksByGraph.size > 0;
+      return Boolean(transient || pairing) || marksByGraph.size > 0;
     },
   };
 }

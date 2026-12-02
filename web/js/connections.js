@@ -3,6 +3,7 @@ import { findNode, navigateToNode, nodeConnections, nodeTitle, selectedNode } fr
 import { inactiveMode } from './connections-inactive.mjs';
 import { createLinkHighlighter } from './connections-highlight.mjs';
 import { createNavigator, targetLabel } from './connections-navigation.mjs';
+import { setGetPairings, visiblePairingEndpoint } from './connections-set-get.mjs';
 
 const tabId = 'abg-node-connections-tab';
 const panelId = 'abg-node-connections-panel';
@@ -45,6 +46,45 @@ function drawConnections(container) {
   async function jump(callback) {
     await callback();
     refresh();
+  }
+
+  function goButton(rowId, target, text, index) {
+    const go = action(text, `go-${rowId}-${index}`);
+    go.setAttribute('aria-label', `Go to ${targetLabel(target)}, node #${target.id}`);
+    go.title = targetLabel(target);
+    go.addEventListener('click', () => void jump(() => navigation.go(target)));
+    return go;
+  }
+
+  function pairingSection(pairs, location, node) {
+    const section = element('section', 'abg-connections-section abg-connections-pairings');
+    section.append(element('h3', '', `Get/Set pairings (${pairs.rows.length})`));
+    if (pairs.channel) section.append(element('p', 'abg-connections-meta', `Channel · ${pairs.channel}`));
+    if (!pairs.rows.length) {
+      section.append(element('p', 'abg-connections-meta', pairs.message));
+      return section;
+    }
+
+    const list = element('ul');
+    for (const row of pairs.rows) {
+      const entry = element('li', 'abg-connections-row');
+      entry.classList.toggle('abg-connections-row-active', Boolean(row.color));
+      if (row.color) entry.style.setProperty('--abg-connection-color', row.color);
+      const details = button('', 'abg-connections-detail');
+      details.dataset.connectionAction = `pairing-${row.id}`;
+      details.setAttribute('aria-pressed', String(Boolean(row.color)));
+      details.title = 'Highlight the visible Get/Set endpoints';
+      details.append(element('strong', '', row.title), element('span', 'abg-connections-meta', row.description));
+      const [target] = row.targets;
+      details.addEventListener('click', () => {
+        highlighter.togglePairing(location.graph, node, row.id, visiblePairingEndpoint(location, target));
+        refresh();
+      });
+      entry.append(details, goButton(`pairing-${row.id}`, target, 'Go to', 0));
+      list.append(entry);
+    }
+    section.append(list);
+    return section;
   }
 
   function rowItem(row, graph, node) {
@@ -94,23 +134,16 @@ function drawConnections(container) {
     });
     controls.append(focus);
 
-    function goButton(target, text, index) {
-      const go = action(text, `go-${row.id}-${index}`);
-      go.setAttribute('aria-label', `Go to ${targetLabel(target)}, node #${target.id}`);
-      go.title = targetLabel(target);
-      go.addEventListener('click', () => void jump(() => navigation.go(target)));
-      return go;
-    }
 
     if (row.targets.length === 1) {
-      controls.append(goButton(row.targets[0], 'Go to', 0));
+      controls.append(goButton(row.id, row.targets[0], 'Go to', 0));
     } else if (row.targets.length > 1) {
       const chooser = element('details', 'abg-connections-targets');
       const summary = element('summary', 'abg-connections-go', 'Go to');
       summary.dataset.connectionAction = `chooser-${row.id}`;
       chooser.append(summary);
       const choices = element('div', 'abg-connections-choices');
-      row.targets.forEach((target, index) => choices.append(goButton(target, targetLabel(target), index)));
+      row.targets.forEach((target, index) => choices.append(goButton(row.id, target, targetLabel(target), index)));
       chooser.append(choices);
       controls.append(chooser);
     }
@@ -124,7 +157,9 @@ function drawConnections(container) {
     const node = selectedNode(canvas);
     const location = navigation.current();
     const history = navigation.status(location);
-    const { marks, projection, skipInactive } = highlighter.sync();
+    const pairings = setGetPairings(location, node);
+    const { marks, projection, skipInactive, pairing } = highlighter.sync();
+    if (pairing && !pairings?.rows.some((row) => row.id === pairing.id)) highlighter.clearHighlight();
     const hasMarks = highlighter.hasMarks();
     const focused = [...marks.values()].filter((mark) => mark.focused);
     const canPin = focused.length > 0;
@@ -140,11 +175,17 @@ function drawConnections(container) {
         targets: navigation.targets(location, row, upstream, skipInactive),
       };
     });
+    if (pairings) {
+      for (const row of pairings.rows) {
+        if (row.id === pairing?.id) row.color = pairing.color;
+      }
+    }
     const connections = node && nodeConnections(graph, node, projection);
     const data = node && {
       title: nodeTitle(node),
       id: node.id,
       inactive: inactiveMode(node),
+      pairings,
       inputs: decorate(connections.inputs, true),
       outputs: decorate(connections.outputs, false),
     };
@@ -207,6 +248,7 @@ function drawConnections(container) {
       if (skipInactive && data.inactive) {
         fragments.push(element('p', 'abg-connections-meta', 'Turn off Skip inactive nodes to inspect this node’s wires.'));
       }
+      if (data.pairings) fragments.push(pairingSection(data.pairings, location, node));
       for (const [label, rows] of [['Inputs', data.inputs], ['Outputs', data.outputs]]) {
         const section = element('section', 'abg-connections-section');
         section.append(element('h3', '', `${label} (${rows.length})`));
