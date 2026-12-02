@@ -7,6 +7,7 @@ const trials = [
   ['Disable live previews', 'Comfy.Execution.PreviewMethod', 'none', (value) => typeof value === 'string'],
 ];
 
+const trialStorageKey = 'ABG.Helpers.Performance.Trial';
 let enabled = false;
 let dialog;
 let sample;
@@ -15,6 +16,33 @@ let changingTrial = false;
 
 function settings() {
   return app.extensionManager?.setting;
+}
+
+function saveTrial(value) {
+  try {
+    if (value) sessionStorage.setItem(trialStorageKey, JSON.stringify(value));
+    else sessionStorage.removeItem(trialStorageKey);
+  } catch {
+    // The timed restoration still works when session storage is unavailable.
+  }
+}
+
+async function restoreInterruptedTrial() {
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(trialStorageKey));
+  } catch {
+    return;
+  }
+  if (!saved) return;
+  const definition = trials.find(([, key, value]) => key === saved.key && Object.is(value, saved.applied));
+  const manager = settings();
+  if (!definition || !definition[3](saved.previous) || !Object.is(manager?.get?.(saved.key), saved.applied)) {
+    saveTrial(null);
+    return;
+  }
+  trial = { ...saved, label: definition[0] };
+  await endTrial();
 }
 
 function showStatus(message) {
@@ -45,6 +73,7 @@ async function endTrial(message) {
     const manager = settings();
     if (Object.is(manager?.get?.(key), applied)) await manager.set(key, previous);
     trial = undefined;
+    saveTrial(null);
     showStatus(message ?? `${label} trial ended.`);
   } catch (error) {
     showStatus(`Could not restore ${label}: ${error.message}. Try ending the trial again.`);
@@ -63,11 +92,13 @@ async function startTrial(index) {
   changingTrial = true;
   updateControls();
   try {
+    saveTrial({ key, applied, previous });
     await manager.set(key, applied);
     trial = { label, key, applied, previous, timeout: setTimeout(() => void endTrial(), 30000) };
     showStatus(`${label} trial active for 30 seconds.`);
   } catch (error) {
     if (Object.is(manager.get(key), applied)) trial = { label, key, applied, previous };
+    else saveTrial(null);
     showStatus(`Could not start ${label}: ${error.message}`);
   } finally {
     changingTrial = false;
@@ -76,7 +107,7 @@ async function startTrial(index) {
   }
 }
 
-function stopSample(message) {
+function stopSample(message = '') {
   if (!sample) return;
   sample.observer?.disconnect();
   cancelAnimationFrame(sample.frame);
@@ -218,5 +249,8 @@ app.registerExtension({
   }],
   commands: [{ id: 'ABG.Helpers.Performance.Measure', label: 'Measure UI responsiveness', function: openTools }],
   menuCommands: [{ path: ['extensions'], commands: ['ABG.Helpers.Performance.Measure'] }],
-  setup() { toggle(settings()?.get?.(performanceSetting)); },
+  setup() {
+    toggle(settings()?.get?.(performanceSetting));
+    return restoreInterruptedTrial();
+  },
 });

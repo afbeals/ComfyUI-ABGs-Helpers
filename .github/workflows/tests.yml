@@ -32,4 +32,5 @@ jobs:
       - run: python scripts/build_preview.py
       - run: python -m tests.browser_smoke
       - run: python -m tests.connections_smoke
+      - run: python -m tests.performance_smoke
       - run: python -m tests.preview_smoke

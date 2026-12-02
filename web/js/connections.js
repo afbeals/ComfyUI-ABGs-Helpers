@@ -155,7 +155,7 @@ function drawConnections(container) {
   const refresh = coalesceRefresh(render);
 
   function render() {
-    if (!container.isConnected || container.hidden) return;
+    if (container.hidden) return;
     const canvas = app.canvas;
     const graph = canvas?.graph;
     const node = selectedNode(canvas);
