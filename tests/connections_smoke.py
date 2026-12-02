@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PAGE = """<!doctype html><html lang="en"><title>Connections test host</title>
 <div id="sidebar"></div>
+<div id="canvas-host" style="position:relative;width:250px;height:140px">
+  <canvas width="250" height="140"></canvas>
+</div>
 <div data-testid="properties-panel">
   <section><div role="tablist">
     <button role="tab" aria-selected="true" data-testid="panel-tab-parameters">Parameters</button>
@@ -23,10 +26,36 @@ PAGE = """<!doctype html><html lang="en"><title>Connections test host</title>
 APP = """
 const legacy = location.search.includes('legacy');
 const loader = { id: 1, title: 'Load Image', outputs: [{ name: 'IMAGE', links: [9] }] };
-const save = { id: 2, title: 'Save Image', inputs: [{ name: 'images', link: 9 }] };
-const links = { 9: { origin_id: 1, origin_slot: 0, target_id: 2, target_slot: 0, type: 'IMAGE' } };
-const graph = { getNodeById: (id) => ({ 1: loader, 2: save })[id] };
-const canvas = { graph, centerOnNode(node) { window.centeredOn = node.id; } };
+const save = { id: 2, title: 'Save Image', inputs: [{ name: 'images', link: 9 }],
+  outputs: [{ name: 'IMAGE', links: [10] }] };
+const preview = { id: 3, title: 'Preview Image', inputs: [{ name: 'images', link: 10 }] };
+const path = (y) => {
+  const wire = new Path2D();
+  wire.moveTo(20, y);
+  wire.lineTo(220, y);
+  return wire;
+};
+const links = {
+  9: { origin_id: 1, origin_slot: 0, target_id: 2, target_slot: 0, type: 'IMAGE', path: path(45) },
+  10: { origin_id: 2, origin_slot: 0, target_id: 3, target_slot: 0, type: 'IMAGE', path: path(90) },
+};
+const graph = { getNodeById: (id) => ({ 1: loader, 2: save, 3: preview })[id] };
+const canvas = {
+  graph,
+  canvas: document.querySelector('#canvas-host canvas'),
+  ds: { scale: 1, offset: [0, 0] },
+  centerOnNode(node) { window.centeredOn = node.id; },
+  drawConnections(ctx) {
+    ctx.lineWidth = 4;
+    for (const link of Object.values(links)) ctx.stroke(link.path);
+  },
+  setDirty() {
+    const ctx = this.canvas.getContext('2d');
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.drawConnections(ctx);
+  },
+};
+canvas.setDirty();
 if (legacy) {
   graph.links = links;
   canvas.selected_nodes = { 2: save };
@@ -36,7 +65,36 @@ if (legacy) {
   canvas.selectedItems = new Set([save]);
   canvas.selectItems = (items) => { canvas.selectedItems = new Set(items); };
 }
-window.disconnect = () => { loader.outputs[0].links = []; save.inputs[0].link = null; };
+if (location.search.includes('subgraph')) {
+  const imageA = { id: 5, title: 'Resize Image', inputs: [{ name: 'image', link: 61 }] };
+  const imageB = { id: 6, title: 'Inspect Image', inputs: [{ name: 'image', link: 62 }] };
+  const wire = (id) => ({ origin_id: -10, origin_slot: 0, target_id: id, target_slot: 0, type: 'IMAGE' });
+  preview.title = 'Image Tools';
+  graph.nodes = [loader, save, preview];
+  const child = {
+    rootGraph: graph,
+    nodes: [imageA, imageB],
+    getNodeById: (id) => ({5: imageA, 6: imageB})[id],
+    getLink: (id) => ({61: wire(5), 62: wire(6)})[id],
+    inputNode: { slots: [{name: 'images', linkIds: [61, 62]}] },
+  };
+  preview.subgraph = child;
+  canvas.setGraph = (next) => { canvas.graph = next; canvas.selectedItems = new Set(); };
+  canvas.openSubgraph = (next, fromNode) => {
+    const closingGraph = canvas.graph;
+    canvas.setGraph(next);
+    canvas.canvas.dispatchEvent(new CustomEvent('subgraph-opened', {
+      detail: { subgraph: next, closingGraph, fromNode },
+    }));
+  };
+}
+window.pixel = (selector, y) => {
+  const layer = document.querySelector(selector);
+  if (!layer) return 0;
+  const ratio = layer.width / layer.clientWidth;
+  return layer.getContext('2d').getImageData(120 * ratio, y * ratio, 1, 1).data[3];
+};
+window.disconnect = () => { loader.outputs[0].links = []; save.inputs[0].link = null; delete links[9]; };
 export const app = {
   canvas,
   extensionManager: {
@@ -83,11 +141,32 @@ async def run():
                 await tab.click()
                 panel = page.get_by_role("tabpanel", name="Connections")
                 await expect(panel.get_by_role("heading", name="Inputs (1)")).to_be_visible()
-                await expect(panel.get_by_text("IMAGE · Node #1 · Link #9")).to_be_visible()
+                await expect(panel.get_by_text("IMAGE · IMAGE · Node #1")).to_be_visible()
+                await expect(panel.locator('[title="Link #9"]')).to_be_visible()
+                await expect(panel.get_by_role("button", name="Back")).to_be_disabled()
+                await panel.get_by_role("button", name="Load Image IMAGE · IMAGE · Node #1").click()
+                await page.wait_for_function("window.pixel('.abg-connections-overlay', 45) > 0")
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") > 0
+
+                input_focus = panel.get_by_role("button", name="Focus connection to Load Image, node #1")
+                output_focus = panel.get_by_role("button", name="Focus connection to Preview Image, node #3")
+                await input_focus.click()
+                await expect(input_focus).to_have_attribute("aria-pressed", "true")
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") == 0
+                await output_focus.click()
+                await page.wait_for_function("window.pixel('.abg-connections-overlay', 90) > 0")
+                assert await page.evaluate("window.pixel('.abg-connections-overlay', 45)") == 0
+                await output_focus.click()
+                await expect(output_focus).to_have_attribute("aria-pressed", "false")
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 45)") > 0
                 await expect(page.locator("#native-content")).to_be_hidden()
                 await panel.get_by_role("button", name="Go to Load Image, node #1").click()
                 await expect(panel.get_by_role("heading", name="Outputs (1)")).to_be_visible()
                 assert await page.evaluate("window.centeredOn") == 1
+                await panel.get_by_role("button", name="Back").click()
+                await expect(panel.get_by_text("Save Image · Node #2")).to_be_visible()
+                await panel.get_by_role("button", name="Forward").click()
+                await expect(panel.get_by_text("Load Image · Node #1")).to_be_visible()
 
                 await page.evaluate("window.disconnect()")
                 await expect(panel.get_by_text("No connected outputs.")).to_be_visible()
@@ -101,6 +180,21 @@ async def run():
                 await expect(page.locator("#sidebar").get_by_text("Load Image · Node #1")).to_be_visible()
                 assert not errors, errors
                 await page.close()
+            page = await browser.new_page()
+            await page.goto(f"http://127.0.0.1:{port}/?modern&subgraph")
+            await page.get_by_role("tab", name="Connections").click()
+            panel = page.get_by_role("tabpanel", name="Connections")
+            await expect(panel.get_by_text("2 destinations")).to_be_visible()
+            await panel.locator("summary").click()
+            await panel.get_by_role("button", name="Go to Inspect Image · Image Tools, node #6").click()
+            await expect(panel.get_by_text("Inspect Image · Node #6")).to_be_visible()
+            await expect(panel.get_by_role("button", name="Go to Save Image, node #2")).to_be_visible()
+            await panel.get_by_role("button", name="Back").click()
+            await expect(panel.get_by_text("Save Image · Node #2")).to_be_visible()
+            await panel.get_by_role("button", name="Forward").click()
+            await expect(panel.get_by_text("Inspect Image · Node #6")).to_be_visible()
+            await panel.get_by_role("button", name="Go to Save Image, node #2").click()
+            await expect(panel.get_by_text("Save Image · Node #2")).to_be_visible()
             await browser.close()
     finally:
         await runner.cleanup()

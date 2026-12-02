@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { navigateToNode, nodeConnections, selectedNode } from '../web/js/connections-graph.mjs';
 
+import { connectionTargets, createNavigator } from '../web/js/connections-navigation.mjs';
+
 const loader = { id: 1, title: 'Image Loader', outputs: [{ name: 'IMAGE' }] };
 const resize = {
   id: '2',
@@ -26,11 +28,11 @@ for (const [name, graph] of [['modern', modern], ['legacy', legacy]]) {
   test(`lists input, output fan-out, and subgraph boundary links with the ${name} graph API`, () => {
     const { inputs, outputs } = nodeConnections(graph, resize);
     assert.deepEqual(inputs, [{
-      id: 0, localSlot: 'image', remoteSlot: 'IMAGE', type: 'IMAGE',
-      endpointId: 1, title: 'Image Loader', canNavigate: true,
+      id: 0, localSlot: 'image', localIndex: 0, remoteSlot: 'IMAGE', type: 'IMAGE',
+      endpointId: 1, title: 'Image Loader', boundary: false,
     }]);
-    assert.deepEqual(outputs.map(({ id, endpointId, title, canNavigate }) => [id, endpointId, title, canNavigate]), [
-      [6, 3, 'Save Image', true], [7, 4, 'Preview Image', true], [8, -20, 'Subgraph output', false],
+    assert.deepEqual(outputs.map(({ id, endpointId, title, boundary }) => [id, endpointId, title, boundary]), [
+      [6, 3, 'Save Image', false], [7, 4, 'Preview Image', false], [8, -20, 'Subgraph output', true],
     ]);
   });
 }
@@ -52,4 +54,71 @@ test('selects and centers nodes through the modern and legacy canvas APIs', () =
     assert.equal(navigateToNode(canvas, save), true);
     assert.deepEqual(calls, [['select', save], ['center', save]]);
   }
+});
+
+function graphFixture() {
+  function graph(nodes, links, extra) {
+    return {
+      nodes,
+      getNodeById: (id) => nodes.find((node) => node.id === id),
+      getLink: (id) => links[id],
+      ...extra,
+    };
+  }
+
+  const wire = (origin_id, target_id) => ({ origin_id, target_id, origin_slot: 0, target_slot: 0 });
+  const source = { id: 11, outputs: [{ links: [1] }] };
+  const sink = { id: 12, inputs: [{ link: 2 }] };
+  const helper = { id: 21, inputs: [{ link: 3 }], outputs: [{ links: [5] }] };
+  const preview = { id: 22, inputs: [{ link: 4 }] };
+  const host = { id: 13, inputs: [{ link: 1 }], outputs: [{ links: [2] }] };
+  const root = graph([source, sink, host], { 1: wire(11, 13), 2: wire(13, 12) });
+  const child = graph([helper, preview], { 3: wire(-10, 21), 4: wire(-10, 22), 5: wire(21, -20) }, {
+    rootGraph: root,
+    inputNode: { slots: [{ linkIds: [3, 4] }] },
+    outputNode: { slots: [{ linkIds: [5] }] },
+  });
+  host.subgraph = child;
+  return { root, child, host, source, helper };
+}
+
+test('follows fan-out into a subgraph and boundary links back to the parent', () => {
+  const { root, child, host } = graphFixture();
+  const innerPath = [{ graph: root, host }];
+  assert.deepEqual(connectionTargets({ graph: root, path: [] }, 1, false).map((target) => target.id), [21, 22]);
+  assert.deepEqual(connectionTargets({ graph: root, path: [] }, 2, true), [{ graph: child, path: innerPath, id: 21 }]);
+  assert.deepEqual(connectionTargets({ graph: child, path: innerPath }, 3, true), [{ graph: root, path: [], id: 11 }]);
+  assert.deepEqual(connectionTargets({ graph: child, path: innerPath }, 5, false), [{ graph: root, path: [], id: 12 }]);
+});
+
+test('history retraces cross-graph jumps and opens the subgraph through its host', async (t) => {
+  const { root, child, host, source, helper } = graphFixture();
+  t.mock.method(globalThis, 'setTimeout', (callback) => queueMicrotask(callback));
+  const originalFrame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = queueMicrotask;
+  t.after(() => {
+    if (originalFrame) globalThis.requestAnimationFrame = originalFrame;
+    else delete globalThis.requestAnimationFrame;
+  });
+  const entries = [];
+  const canvas = {
+    graph: root,
+    selectedItems: new Set([source]),
+    centerOnNode: (node) => entries.push(node.id),
+    selectItems(items) { this.selectedItems = new Set(items); },
+    setGraph(graph) { this.graph = graph; },
+    openSubgraph(graph, instance) {
+      assert.equal(instance, host);
+      this.setGraph(graph);
+    },
+  };
+  const nav = createNavigator(() => canvas, () => {});
+  nav.current();
+  assert.equal(await nav.go({ graph: child, path: [{ graph: root, host }], id: helper.id }), true);
+  assert.equal(canvas.graph, child);
+  assert.deepEqual(nav.status(nav.current()), { back: true, forward: false });
+  assert.equal(await nav.back(), true);
+  assert.equal(canvas.graph, root);
+  assert.equal(await nav.forward(), true);
+  assert.deepEqual(entries, [21, 11, 21]);
 });

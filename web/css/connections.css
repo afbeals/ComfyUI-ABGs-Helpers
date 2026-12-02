@@ -114,3 +114,89 @@
 .abg-connections-dialog .abg-connections {
   padding-inline: 0;
 }
+
+.abg-connections-history,
+.abg-connections-controls {
+  display: flex;
+  align-items: start;
+  gap: 0.25rem;
+}
+
+.abg-connections-history {
+  margin-bottom: 0.65rem;
+}
+
+.abg-connections-go:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.abg-connections-go[aria-pressed="true"] {
+  background: var(--comfy-menu-secondary-bg, color-mix(in srgb, currentColor 18%, transparent));
+}
+
+.abg-connections-port + .abg-connections-port {
+  margin-top: 0.45rem;
+}
+
+.abg-connections-port h4 {
+  margin: 0;
+  padding: 0.2rem 0.4rem;
+  font-size: 0.85em;
+  font-weight: 600;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.abg-connections-detail {
+  flex: 1;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.abg-connections-detail:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.abg-connections-row {
+  padding-inline: 0.4rem;
+}
+
+.abg-connections-row-active {
+  background: color-mix(in srgb, #48d5ff 14%, transparent);
+}
+
+.abg-connections-targets {
+  position: relative;
+}
+
+.abg-connections-targets summary {
+  white-space: nowrap;
+}
+
+.abg-connections-choices {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.3rem;
+}
+
+.abg-connections-choices button {
+  max-width: 10rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.abg-connections-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 8;
+  pointer-events: none;
+}

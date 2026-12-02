@@ -10,10 +10,11 @@ Model Analytics was migrated from [ComfyUI-ABG-Model-Analytics](https://github.c
 ## Node Connections
 
 1. Open a workflow and select a node.
-2. Open the Properties panel and choose **Connections**. **Inputs** shows upstream links and **Outputs** shows downstream links. Each row shows the two ports, data type, connected node ID, and link ID. Outputs with multiple targets get one row per link.
-3. Choose **Go to** to center the canvas on the connected node and select it. The list follows your selection. It also updates when links change.
+2. Open the Properties panel and choose **Connections**. Inputs and outputs are grouped by port. Each row shows the connected node, its port, the data type, and the node ID. Hover over a row for its link ID.
+3. Click a row to make its wire glow above the other wires. Choose **Focus** to show only that wire. Choose another row's **Focus** to switch wires, or click the active **Focus** again to restore the other wires.
+4. Use **Go to** to center and select the destination. It follows connections into or out of subgraphs, with a destination menu when a single boundary port feeds several nodes. **Back** and **Forward** retrace those jumps, including across subgraphs.
 
-Connections reads the same workflow graph with Nodes 2.0 enabled or disabled. The Properties tab integration uses the frontend's panel markup. If your frontend has a different inspector or the inspector is closed, use **Node Connections** in the sidebar or open it from the Extensions menu or the node context menu. Graph-boundary ports inside subgraphs are labeled as such.
+Connections reads the same workflow graph with Nodes 2.0 enabled or disabled. If your frontend has a different inspector or the inspector is closed, open **Node Connections** from the sidebar, Extensions menu, or node context menu. For a shared subgraph with multiple instances, enter through the instance you want to trace so the tab can identify its parent connections.
 
 ## ABG Model Analytics
 
