@@ -128,6 +128,7 @@ function drawConnections(container) {
     const hasMarks = highlighter.hasMarks();
     const focused = [...marks.values()].filter((mark) => mark.focused);
     const canPin = focused.length > 0;
+    const canFrame = canPin || [...marks.values()].some((mark) => mark.pinned);
     const allFocusedPinned = canPin && focused.every((mark) => mark.pinned);
     const decorate = (rows, upstream) => rows.map((row) => {
       const mark = marks.get(row.id);
@@ -147,7 +148,7 @@ function drawConnections(container) {
       inputs: decorate(connections.inputs, true),
       outputs: decorate(connections.outputs, false),
     };
-    const serialized = JSON.stringify({ data, history, hasMarks, canPin, allFocusedPinned, skipInactive }, (key, value) =>
+    const serialized = JSON.stringify({ data, history, hasMarks, canPin, canFrame, allFocusedPinned, skipInactive }, (key, value) =>
       key === 'targets' ? value.map((target) => [target.id, targetLabel(target)]) : value,
     );
     if (previousGraph === graph && previousNode === node && previousData === serialized) return;
@@ -164,6 +165,10 @@ function drawConnections(container) {
       toolbar.append(control);
     }
     const markActions = element('div', 'abg-connections-mark-actions');
+    const frame = action('Frame marked', 'frame');
+    frame.disabled = !canFrame;
+    frame.title = 'Fit focused and pinned wire endpoints into view';
+    frame.addEventListener('click', () => highlighter.frameMarked());
     const pin = action(allFocusedPinned ? 'Unpin focused' : 'Pin focused', 'pin');
     pin.disabled = !canPin;
     pin.title = canPin ? 'Apply to all focused connections in this graph' : 'Focus a connection to pin it';
@@ -178,7 +183,7 @@ function drawConnections(container) {
       highlighter.clear();
       refresh();
     });
-    markActions.append(pin, clear);
+    markActions.append(frame, pin, clear);
     toolbar.append(markActions);
     const filterBar = element('div', 'abg-connections-view');
     const skip = action('Skip inactive nodes', 'skip-inactive');

@@ -36,8 +36,10 @@ const path = (y) => {
   return wire;
 };
 const links = {
-  9: { id: 9, origin_id: 1, origin_slot: 0, target_id: 2, target_slot: 0, type: 'IMAGE', path: path(45) },
-  10: { id: 10, origin_id: 2, origin_slot: 0, target_id: 3, target_slot: 0, type: 'IMAGE', path: path(90) },
+  9: { id: 9, origin_id: 1, origin_slot: 0, target_id: 2, target_slot: 0, type: 'IMAGE', path: path(45),
+    _pos: [120, 45], _centreAngle: 0 },
+  10: { id: 10, origin_id: 2, origin_slot: 0, target_id: 3, target_slot: 0, type: 'IMAGE', path: path(90),
+    _pos: [120, 90], _centreAngle: 0 },
 };
 const graph = { getNodeById: (id) => ({ 1: loader, 2: save, 3: preview })[id] };
 const canvas = {
@@ -65,6 +67,7 @@ if (legacy) {
   canvas.selectNode = (node) => { canvas.selected_nodes = { [node.id]: node }; };
 } else {
   graph.getLink = (id) => links[id];
+  canvas.animateToBounds = (bounds, options) => { window.framed = { bounds, options }; };
   canvas.selectedItems = new Set([save]);
   canvas.selectItems = (items) => { canvas.selectedItems = new Set(items); };
 }
@@ -105,6 +108,13 @@ if (location.search.includes('skip')) {
   canvas.setDirty();
   window.changeIntermediateMode = (mode) => { save.mode = mode; };
 }
+window.enableWireStyle = (mode, marker) => {
+  canvas.links_render_mode = mode;
+  canvas.linkMarkerShape = marker;
+  if (location.search.includes('skip')) preview.getInputPos = () => [220, 75];
+  canvas.setDirty();
+};
+window.framingResult = () => window.framed ?? { scale: canvas.ds.scale, offset: canvas.ds.offset };
 window.pixel = (selector, y) => {
   const layer = document.querySelector(selector);
   if (!layer) return 0;
@@ -276,6 +286,44 @@ async def run():
                 assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") > 0
                 assert not errors, errors
                 await page.close()
+            for mode in ("modern", "legacy"):
+                page = await browser.new_page()
+                await page.goto(f"http://127.0.0.1:{port}/?{mode}&skip")
+                await page.get_by_role("tab", name="Connections").click()
+                panel = page.get_by_role("tabpanel", name="Connections")
+                frame = panel.get_by_role("button", name="Frame marked", exact=True)
+                await expect(frame).to_be_disabled()
+
+                await page.evaluate("window.enableWireStyle(0, 2)")
+                await panel.get_by_role("button", name="Focus connection to Save Image, node #2").click()
+                await page.wait_for_function("window.rgba(117, 93)[3] === 255")
+                await panel.get_by_role("button", name="Focus connection to Save Image, node #2").click()
+
+                await panel.get_by_role("button", name="Skip inactive nodes", exact=True).click()
+                await page.wait_for_function("window.rgba(123, 47)[3] > 0")
+                assert await page.evaluate("window.rgba(88, 25)[3]") > 0
+                assert await page.evaluate("window.rgba(88, 41)[3]") == 0
+                await page.evaluate("window.enableWireStyle(1, 2)")
+                await page.wait_for_function("window.rgba(88, 41)[3] > 0")
+                assert await page.evaluate("window.rgba(88, 25)[3]") == 0
+                await page.evaluate("window.enableWireStyle(2, 2)")
+                await page.wait_for_function("window.rgba(88, 41)[3] == 0")
+
+                await panel.get_by_role("button", name="Focus connection to Load Image, node #1").click()
+                await panel.get_by_role("button", name="Pin focused", exact=True).click()
+                await panel.get_by_role("button", name="Focus connection to Load Image, node #1").click()
+                await expect(frame).to_be_enabled()
+                await frame.click()
+                result = await page.evaluate("window.framingResult()")
+                if mode == "modern":
+                    assert result["bounds"] == [8, 23, 212, 89]
+                    assert result["options"]["viewport"] == [0, 0, 250, 140]
+                else:
+                    assert result["scale"] < 1
+                    assert result["offset"] != [0, 0]
+                await expect(panel.get_by_text("Preview Image · Node #3", exact=True)).to_be_visible()
+                await page.close()
+
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{port}/?modern&subgraph")
             await page.get_by_role("tab", name="Connections").click()

@@ -135,7 +135,9 @@
 }
 
 .abg-connections-mark-actions {
+  flex-wrap: wrap;
   margin-inline-start: auto;
+  justify-content: flex-end;
 }
 
 .abg-connections-go:disabled {

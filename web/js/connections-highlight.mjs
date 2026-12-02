@@ -1,5 +1,7 @@
 import { findLink, findNode, selectedNode } from './connections-graph.mjs';
 import { inactiveProjection } from './connections-inactive.mjs';
+import { drawMarker, styledSegment } from './connections-link-style.mjs';
+import { frameBounds } from './connections-viewport.mjs';
 import { graphRoot } from './connections-navigation.mjs';
 
 function endpointPosition(graph, id, index, input) {
@@ -27,19 +29,48 @@ function reroutes(graph, link) {
   return result;
 }
 
-function fallbackPath(graph, link, bends) {
+function endpointDirection(graph, id, index, input) {
+  const node = findNode(graph, id);
+  const slot = node ? (input ? node.inputs : node.outputs)?.[index]
+    : (input ? graph.outputNode : graph.inputNode)?.slots?.[index];
+  return slot?.dir || (input ? 3 : 4);
+}
+
+function fallbackGeometry(canvas, graph, link, bends) {
   const start = endpointPosition(graph, link.origin_id, link.origin_slot, false);
   const end = endpointPosition(graph, link.target_id, link.target_slot, true);
   if (!start || !end) return null;
+
+  const stops = [start, ...bends.map((reroute) => reroute.pos), end];
   const path = new Path2D();
   path.moveTo(...start);
-  let previous = start;
-  for (const next of [...bends.map((reroute) => reroute.pos), end]) {
-    const arc = Math.hypot(next[0] - previous[0], next[1] - previous[1]) * 0.25;
-    path.bezierCurveTo(previous[0] + arc, previous[1], next[0] - arc, next[1], ...next);
-    previous = next;
+  let segment;
+  for (let i = 1; i < stops.length; i++) {
+    const startDirection = i === 1 ? endpointDirection(graph, link.origin_id, link.origin_slot, false) : 5;
+    const endDirection = i === stops.length - 1 ? endpointDirection(graph, link.target_id, link.target_slot, true) : 5;
+    segment = styledSegment(stops[i - 1], stops[i], startDirection, endDirection, canvas.links_render_mode);
+    if (segment.curve) path.bezierCurveTo(...segment.curve.flat());
+    else for (const point of segment.points.slice(1)) path.lineTo(...point);
   }
-  return path;
+  return { paths: [path], marker: segment };
+}
+
+function wireGeometry(canvas, graph, link) {
+  const bends = reroutes(graph, link);
+  const paths = [...bends, link].map((segment) => segment.path);
+  if (canvas.links_render_mode !== -1 && paths.every(Boolean)) {
+    const shape = canvas.linkMarkerShape;
+    if (!shape || shape === 'none') return { paths };
+    const fallback = () => fallbackGeometry(canvas, graph, link, bends)?.marker;
+    const center = link._pos && Array.from(link._pos);
+    const marker = center?.every(Number.isFinite) ? {
+      center,
+      angle: Number.isFinite(link._centreAngle) ? link._centreAngle :
+        (shape === 2 || shape === 'arrow' ? fallback()?.angle : 0),
+    } : fallback();
+    return { paths, marker };
+  }
+  return fallbackGeometry(canvas, graph, link, bends);
 }
 
 const colors = [
@@ -67,35 +98,63 @@ function endpointBounds(node) {
   return rect.every(Number.isFinite) && rect[2] > 0 && rect[3] > 0 ? rect : null;
 }
 
-function drawShortcut(ctx, graph, link, scale) {
-  const path = fallbackPath(graph, link, []);
-  if (!path) return;
+function drawShortcut(ctx, canvas, graph, link, scale) {
+  const geometry = wireGeometry(canvas, graph, link);
+  if (!geometry) return;
+  const color = link.muted ? '#eab371' : '#a2caff';
   ctx.save();
-  ctx.strokeStyle = link.muted ? '#eab371' : '#a2caff';
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2.5 / scale;
   ctx.setLineDash([7 / scale, 4 / scale]);
-  ctx.stroke(path);
+  for (const path of geometry.paths) ctx.stroke(path);
+  drawMarker(ctx, geometry.marker, canvas.linkMarkerShape, 4 / scale, color);
   ctx.restore();
 }
 
 function drawWire(ctx, canvas, graph, link, color, scale, pixelRatio) {
-  const bends = reroutes(graph, link);
-  const segments = [...bends, link].map((segment) => segment.path);
-  const paths = canvas.links_render_mode !== -1 && segments.every(Boolean)
-    ? segments
-    : [fallbackPath(graph, link, bends)].filter(Boolean);
+  const geometry = wireGeometry(canvas, graph, link);
+  if (!geometry) return;
   ctx.save();
   if (link.linkIds) ctx.setLineDash([7 / scale, 4 / scale]);
   ctx.shadowColor = color;
   ctx.shadowBlur = 10 * pixelRatio;
   ctx.strokeStyle = color;
   ctx.lineWidth = 6 / scale;
-  for (const path of paths) ctx.stroke(path);
+  for (const path of geometry.paths) ctx.stroke(path);
   ctx.shadowBlur = 0;
   ctx.strokeStyle = '#f3fbff';
   ctx.lineWidth = 2 / scale;
-  for (const path of paths) ctx.stroke(path);
+  for (const path of geometry.paths) ctx.stroke(path);
+  drawMarker(ctx, geometry.marker, canvas.linkMarkerShape, 5 / scale, color);
   ctx.restore();
+}
+
+function boundsOfMarkedWires(graph, marks) {
+  const bounds = [];
+  for (const { link, focused, pinned } of marks.values()) {
+    if (!focused && !pinned) continue;
+    for (const id of [link.origin_id, link.target_id]) {
+      const node = endpointNode(graph, id);
+      const rect = node && endpointBounds(node);
+      if (rect) bounds.push(rect);
+    }
+    for (const { pos } of reroutes(graph, link)) {
+      if (pos?.length >= 2 && Number.isFinite(pos[0]) && Number.isFinite(pos[1])) {
+        bounds.push([pos[0], pos[1], 0, 0]);
+      }
+    }
+  }
+  if (!bounds.length) return null;
+  let [left, top, width, height] = bounds[0];
+  let right = left + width;
+  let bottom = top + height;
+  for (const [x, y, width, height] of bounds) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + width);
+    bottom = Math.max(bottom, y + height);
+  }
+  return [left, top, Math.max(1, right - left), Math.max(1, bottom - top)];
 }
 
 function drawEndpoints(ctx, endpoints, scale, pixelRatio) {
@@ -306,7 +365,7 @@ export function createLinkHighlighter(getCanvas) {
 
     if (!focused) {
       for (const [id, link] of projection?.shortcuts ?? []) {
-        if (!marks.has(id)) drawShortcut(ctx, graph, link, scale);
+        if (!marks.has(id)) drawShortcut(ctx, canvas, graph, link, scale);
       }
     }
     const endpoints = new Map();
@@ -331,6 +390,10 @@ export function createLinkHighlighter(getCanvas) {
 
   return {
     sync,
+    frameMarked() {
+      const { canvas, graph, marks } = sync();
+      return frameBounds(canvas, boundsOfMarkedWires(graph, marks));
+    },
     toggleInactiveNodes() {
       skipInactive = !skipInactive;
       transient = undefined;

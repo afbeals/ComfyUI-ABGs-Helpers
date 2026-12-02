@@ -4,6 +4,8 @@ import test from 'node:test';
 import { navigateToNode, nodeConnections, selectedNode } from '../web/js/connections-graph.mjs';
 
 import { inactiveProjection } from '../web/js/connections-inactive.mjs';
+import { styledSegment } from '../web/js/connections-link-style.mjs';
+import { frameBounds } from '../web/js/connections-viewport.mjs';
 import { createLinkHighlighter } from '../web/js/connections-highlight.mjs';
 import { connectionTargets, createNavigator } from '../web/js/connections-navigation.mjs';
 
@@ -202,4 +204,43 @@ test('Go to skips an inactive pass-through inside a subgraph when the view is on
   assert.equal(connectionTargets(location, 2, true, true)[0].id, 11);
   const [shortcut] = inactiveProjection(child).shortcuts.values();
   assert.deepEqual([shortcut.origin_id, shortcut.target_id], [-10, -20]);
+});
+
+test('computes Straight elbows, Linear segments, and Spline control points with directional markers', () => {
+  const straight = styledSegment([0, 0], [100, 60], 4, 3, 0);
+  assert.deepEqual(straight.points, [[0, 0], [10, 0], [50, 0], [50, 60], [90, 60], [100, 60]]);
+  assert.deepEqual(straight.center, [50, 30]);
+  assert.equal(straight.angle, Math.PI / 2);
+
+  const linear = styledSegment([0, 0], [100, 60], 4, 3, 1);
+  assert.deepEqual(linear.points, [[0, 0], [15, 0], [85, 60], [100, 60]]);
+  assert.equal(linear.angle, Math.atan2(60, 70));
+
+  const spline = styledSegment([0, 0], [100, 60], 4, 3, 2);
+  assert.deepEqual(spline.center, [50, 30]);
+  assert.equal(spline.curve.length, 3);
+  assert.equal(spline.angle, Math.atan2(120, 200 - Math.hypot(100, 60) / 2));
+});
+
+test('frames endpoints within the visible canvas without modifying the selected node', () => {
+  const canvasRect = { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 };
+  const panelRect = { left: 600, right: 800, top: 0, bottom: 600, width: 200, height: 600 };
+  const node = { id: 1 };
+  const canvas = {
+    selectedItems: new Set([node]),
+    canvas: {
+      getBoundingClientRect: () => canvasRect,
+      ownerDocument: { querySelectorAll: () => [{ getBoundingClientRect: () => panelRect }] },
+    },
+    animateToBounds(bounds, options) { this.framing = { bounds, ...options }; },
+  };
+  const bounds = [10, 50, 500, 250];
+  assert.equal(frameBounds(canvas, bounds), true);
+  assert.deepEqual(canvas.framing, { bounds, viewport: [0, 0, 600, 600] });
+
+  delete canvas.animateToBounds;
+  canvas.ds = { offset: [0, 0], scale: 1 };
+  assert.equal(frameBounds(canvas, bounds), true);
+  assert.equal(canvas.ds.scale, 0.96);
+  assert.deepEqual([...canvas.selectedItems], [node]);
 });
