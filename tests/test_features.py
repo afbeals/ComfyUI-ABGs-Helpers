@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,6 +37,83 @@ class FeatureTests(unittest.TestCase):
 
     def model(self, path=None):
         return next(model for model in self.analytics.inventory()["models"] if model["path"] == str(path or self.local))
+
+    def test_recency_distinguishes_full_window_and_preserves_recorded_activity(self):
+        from abg_analytics.audit import activity_status
+
+        now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        since = "2026-12-01T00:00:00+00:00"
+        self.assertEqual(activity_status(None, since, True, now, 14), "unobserved")
+        self.assertEqual(activity_status(None, since, True, now, 15), "unknown")
+        self.assertEqual(activity_status(None, since, False, now, 14), "unknown")
+        self.assertEqual(activity_status(since, since, True, now, 14), "recent")
+        self.assertEqual(activity_status(since, since, True, now, 13), "stale")
+
+    def test_upgrade_preserves_old_activity_without_inventing_frequency(self):
+        self.analytics.record_loaded(self.local)
+        before = self.model()
+        with self.analytics.store.connection() as db:
+            db.execute("DROP TABLE model_usage_days")
+            db.execute("DROP TABLE node_usage")
+            db.execute("DROP TABLE workflow_baseline")
+            db.execute("DELETE FROM settings WHERE key='audit_tracking_since'")
+        self.analytics = Analytics(self.folders)
+        after = self.model()
+        self.assertEqual(after["last_loaded"], before["last_loaded"])
+        self.assertEqual(after["last_used"], before["last_used"])
+        self.assertEqual(after["frequency"], {})
+        self.assertIn("audit_tracking_since", self.analytics.store.settings())
+
+    def test_frequency_counts_cached_workflows_once_and_expires_utc_buckets(self):
+        prompt = {
+            "1": {"class_type": "PackNode", "inputs": {"lora_name": "flux2/model.safetensors"}},
+            "2": {"class_type": "PackNode", "inputs": {"lora_name": "flux2/model.safetensors", "model": ["1", 0]}},
+        }
+        for day, action in [
+            ("2026-09-01", lambda: self.analytics.record_workflow(prompt, ["2"])),
+            ("2026-10-01", lambda: self.analytics.record_workflow(prompt, ["2"])),
+            ("2026-11-30", lambda: self.analytics.record_workflow(prompt, ["2"])),
+            ("2026-12-01", lambda: self.analytics.record_loaded(self.local)),
+        ]:
+            with patch("abg_analytics.store.now", return_value=f"{day}T14:00:00+00:00"):
+                action()
+        frequency = self.analytics.store.frequency(date(2026, 12, 1))
+        self.assertEqual(list(frequency.values()), [{"runs_30": 1, "loads_30": 1, "runs_90": 2, "loads_90": 1}])
+        self.assertEqual(self.analytics.store.node_history()["PackNode"], "2026-11-30T14:00:00+00:00")
+
+    def test_external_and_nested_workflow_audit_with_baseline_comparison(self):
+        registry = {"PackLoader": "custom_nodes.ExamplePack", "LoraLoader": "nodes"}
+        self.analytics.node_catalog = lambda: (registry, ("ExamplePack", "FrontendTools"))
+        root = self.base / "project"
+        current = {
+            "nodes": [{"type": "LoraLoader", "widgets_values": ["flux2/model.safetensors"]}],
+            "definitions": {"subgraphs": [{"nodes": [{"type": "PackLoader"}]}]},
+        }
+        saved = self.write(root / "archive" / "nested.json", json.dumps(current).encode())
+        broken = self.write(root / "invalid.json", b"{")
+        self.write(root / "settings.json", b'{"pack": "ExamplePack"}')
+        self.analytics.configure({"workflow_directories": [str(root), str(saved.parent)]})
+        self.assertEqual(self.analytics.check_workflow(current)["packs"], ["ExamplePack"])
+        self.assertEqual(self.analytics.check_workflow(current)["models"][0]["match"], "resolved")
+        data = self.analytics.inventory()
+        self.assertEqual(len(data["workflow_scan"]["workflows"]), 1)
+        node = data["node_audit"]["packs"][0]["nodes"][0]
+        self.assertEqual(node["workflows"], [str(saved)])
+        self.assertEqual(data["node_audit"]["frontend_or_unmapped"], ["FrontendTools"])
+        preview = self.analytics.preview([self.model()["id"]])
+        self.assertEqual(preview["files"][0]["workflows"][0]["path"], str(saved))
+        self.analytics.save_workflow_baseline()
+        self.analytics = Analytics(self.folders, node_catalog=lambda: (registry, ()))
+        del registry["PackLoader"]
+        comparison = self.analytics.compare_workflow_baseline()
+        self.assertEqual(
+            [(row["path"], row["type"], row["pack"]) for row in comparison["missing"]],
+            [(str(saved), "PackLoader", "ExamplePack")],
+        )
+        self.assertTrue(any(str(broken) in warning for warning in comparison["warnings"]))
+        saved.unlink()
+        self.assertFalse(self.analytics.compare_workflow_baseline()["missing"])
+        self.assertEqual(len(self.analytics.compare_workflow_baseline()["unchecked"]), 1)
 
     def test_protection_survives_restart_and_blocks_cleanup(self):
         model = self.model()

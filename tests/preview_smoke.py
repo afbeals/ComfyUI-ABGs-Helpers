@@ -20,7 +20,32 @@ async def run():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.goto((ROOT / "preview/index.html").as_uri())
-        await page.get_by_role("button", name="Not recently used (5)", exact=True).wait_for()
+        await page.get_by_role("button", name="Previously used (5)", exact=True).wait_for()
+        captures = os.environ.get("ABG_CAPTURE_DIR")
+        await page.get_by_role("button", name="LoRAs (2)", exact=True).click()
+        await page.locator(".abg-model-details summary").filter(has_text="Usage counts").first.click()
+        await page.locator(".abg-model-details[open]").get_by_text("Runs in the last 90 days", exact=True).wait_for()
+        if captures:
+            await page.screenshot(path=str(Path(captures) / "lora-usage.png"))
+        await page.get_by_role("button", name="Custom nodes", exact=True).click()
+        if captures:
+            await page.locator(".abg-pack summary").filter(has_text="ComfyUI-KJNodes").click()
+            await page.screenshot(path=str(Path(captures) / "custom-node-audit.png"))
+        await page.get_by_role("button", name="Check open workflow", exact=True).click()
+        await page.get_by_role("heading", name="Open workflow · includes unsaved edits").wait_for()
+        if captures:
+            await page.locator(".abg-pack summary").filter(has_text="ComfyUI-KJNodes").click()
+            await page.locator(".abg-scan-coverage summary").click()
+            await page.screenshot(path=str(Path(captures) / "open-workflow.png"))
+            await page.get_by_text("Cleanup settings", exact=True).click()
+            await page.screenshot(path=str(Path(captures) / "additional-workflow-folders.png"))
+            await page.get_by_text("Cleanup settings", exact=True).click()
+        await page.get_by_label("Saved workflow references", exact=True).select_option("no")
+        await page.get_by_text("ImageResizeKJv2", exact=True).wait_for()
+        await page.get_by_role("button", name="Save baseline", exact=True).click()
+        await page.get_by_role("status").filter(has_text="Baseline saved.").wait_for()
+        await page.get_by_role("button", name="Compare with baseline", exact=True).click()
+        await page.get_by_role("heading", name="Baseline comparison", exact=True).wait_for()
         await page.get_by_role("button", name="Protected (3)", exact=True).wait_for()
         assert await page.locator(".abg-stat-trash strong").inner_text() == "4.6 GiB"
         await page.get_by_role("button", name="Copies (2)", exact=True).click()
@@ -34,7 +59,7 @@ async def run():
         assert await page.locator("[data-id]").count() == 3
         assert await page.locator("[data-id]:disabled").count() == 3
         await page.get_by_label("Saved workflow", exact=True).select_option("")
-        await page.get_by_role("button", name="Not recently used (5)", exact=True).click()
+        await page.get_by_role("button", name="Previously used (5)", exact=True).click()
         first = page.locator("[data-protect]").first
         await first.click()
         await page.get_by_role("status").filter(has_text="Model protected.").wait_for()

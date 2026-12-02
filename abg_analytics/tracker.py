@@ -40,10 +40,10 @@ def reachable_nodes(prompt, outputs):
                 pending.append(value[0])
 
 
-def referenced_paths(folder_paths, prompt, outputs):
+def referenced_paths(folder_paths, prompt, outputs, *, nodes=None):
     roots, _ = discover_roots(folder_paths)
     paths = set()
-    for node in reachable_nodes(prompt, outputs):
+    for node in nodes if nodes is not None else reachable_nodes(prompt, outputs):
         for name, value in node.get("inputs", {}).items():
             if not isinstance(value, str) or not value or value.lower().endswith(".disabled"):
                 continue

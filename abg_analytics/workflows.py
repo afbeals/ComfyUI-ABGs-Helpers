@@ -3,6 +3,7 @@
 import json
 import os
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .inventory import linked, path_key
@@ -67,33 +68,114 @@ def node_references(value):
             yield from node_references(child)
 
 
-def scan_workflows(folder_paths, models):
-    warnings = []
-    result = {"workflows": [], "directories": [], "warnings": warnings}
-    for model in models:
-        model["workflows"] = []
-    try:
-        user = Path(folder_paths.get_user_directory()).resolve()
-        candidates = [user / "workflows", user / "default" / "workflows"]
-        if user.is_dir():
-            candidates.extend(child / "workflows" for child in user.iterdir() if child.is_dir() and not linked(child))
-    except OSError as error:
-        warnings.append(f"Cannot discover saved workflows: {error}")
-        return result
+def workflow_node_types(data):
+    """Return type IDs from known workflow structures, or None for unrelated JSON."""
+    if not isinstance(data, dict):
+        return None
+    ui_nodes = data.get("nodes")
+    if isinstance(ui_nodes, list):
+        types = {node["type"] for node in ui_nodes if isinstance(node, dict) and isinstance(node.get("type"), str)}
+        definitions = data.get("definitions")
+        subgraphs = definitions.get("subgraphs") if isinstance(definitions, dict) else None
+        if isinstance(subgraphs, list):
+            for subgraph in subgraphs:
+                types.update(workflow_node_types(subgraph) or ())
+        return types
+    prompt = data.get("prompt", data)
+    if (
+        isinstance(prompt, dict)
+        and prompt
+        and all(isinstance(node, dict) and isinstance(node.get("class_type"), str) for node in prompt.values())
+    ):
+        return {node["class_type"] for node in prompt.values()}
+    return None
+
+
+def model_matcher(folder_paths, models):
     index = defaultdict(dict)
     logical_index = defaultdict(dict)
     absolute_index = {}
-    by_id = {model["id"]: model for model in models}
     for model in models:
         absolute_index[path_key(model["path"])] = model
         logical_index[normalized(model["logical_path"])][model["id"]] = model
         for reference in model["references"]:
             if reference["kind"] != "other":
                 index[normalized(reference["name"])][(model["id"], reference["kind"])] = model
+
+    def match_models(data):
+        matches = {}
+        for text, preferred in node_references(data):
+            candidate = Path(text.replace("\\", "/"))
+            if ".." in candidate.parts:
+                continue
+            direct = absolute_index.get(path_key(candidate)) if candidate.is_absolute() else None
+            if direct:
+                matches.setdefault(direct["id"], "possible")
+            key = normalized(text)
+            pairs = list(index.get(key, {}).items())
+            if preferred:
+                pairs = [(item, model) for item, model in pairs if item[1] == preferred]
+            for (model_id, kind), model in pairs:
+                match = "possible"
+                if preferred:
+                    resolved = folder_paths.get_full_path(kind, text.replace("\\", os.sep))
+                    if resolved:
+                        match = (
+                            "resolved" if path_key(Path(resolved).resolve()) == path_key(model["path"]) else "fallback"
+                        )
+                rank = {"resolved": 3, "possible": 2, "fallback": 1}
+                if rank[match] > rank.get(matches.get(model_id), 0):
+                    matches[model_id] = match
+            if not pairs:
+                for model_id in logical_index.get(key, {}):
+                    matches.setdefault(model_id, "possible")
+        return matches
+
+    return match_models
+
+
+def validate_workflow_directories(values):
+    if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
+        raise ValueError("Workflow directories must be a list of absolute folder paths.")
+    result = []
+    for value in values:
+        directory = Path(value.strip()).expanduser()
+        if not directory.is_absolute():
+            raise ValueError(f"Workflow directory must be an absolute server path: {value}")
+        if directory.exists() and not directory.is_dir():
+            raise ValueError(f"Workflow path must be a folder: {value}")
+        result.append(str(directory.resolve()))
+    return list(dict.fromkeys(result))
+
+
+def scan_workflows(folder_paths, models, extra_directories=()):
+    warnings = []
+    result = {
+        "workflows": [],
+        "directories": [],
+        "warnings": warnings,
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+    }
+    for model in models:
+        model["workflows"] = []
+    user = Path(folder_paths.get_user_directory()).resolve()
+    candidates = [user / "workflows", user / "default" / "workflows"]
+    try:
+        if user.is_dir():
+            candidates.extend(child / "workflows" for child in user.iterdir() if child.is_dir() and not linked(child))
+    except OSError as error:
+        warnings.append(f"Cannot discover saved workflows: {error}")
+    extra_directories = {Path(directory) for directory in extra_directories}
+    candidates.extend(extra_directories)
+    match_models = model_matcher(folder_paths, models)
+    by_id = {model["id"]: model for model in models}
+    seen_files = set()
     directories = sorted(set(candidates), key=str)
     for directory in directories:
         try:
             if linked(directory) or not directory.is_dir():
+                if directory in extra_directories:
+                    warnings.append(f"Configured workflow directory unavailable: {directory}")
                 continue
         except OSError as error:
             warnings.append(f"Cannot inspect workflow directory {directory}: {error}")
@@ -119,42 +201,23 @@ def scan_workflows(folder_paths, models):
                 try:
                     if linked(path):
                         continue
+                    key = path_key(path)
+                    if key in seen_files:
+                        continue
+                    seen_files.add(key)
                     with path.open("rb") as reader:
                         raw = reader.read(MAX_WORKFLOW_BYTES + 1)
                     if len(raw) > MAX_WORKFLOW_BYTES:
                         raise ValueError("Workflow exceeds the 32 MiB scan limit")
                     data = json.loads(raw.decode("utf-8-sig"))
-                    matches = {}
-                    for text, preferred in node_references(data):
-                        candidate = Path(text.replace("\\", "/"))
-                        if ".." in candidate.parts:
-                            continue
-                        direct = absolute_index.get(path_key(candidate)) if candidate.is_absolute() else None
-                        if direct:
-                            matches.setdefault(direct["id"], "possible")
-                        key = normalized(text)
-                        pairs = list(index.get(key, {}).items())
-                        if preferred:
-                            pairs = [(item, model) for item, model in pairs if item[1] == preferred]
-                        for (model_id, kind), model in pairs:
-                            match = "possible"
-                            if preferred:
-                                resolved = folder_paths.get_full_path(kind, text.replace("\\", os.sep))
-                                if resolved:
-                                    match = (
-                                        "resolved"
-                                        if path_key(Path(resolved).resolve()) == path_key(model["path"])
-                                        else "fallback"
-                                    )
-                            rank = {"resolved": 3, "possible": 2, "fallback": 1}
-                            if rank[match] > rank.get(matches.get(model_id), 0):
-                                matches[model_id] = match
-                        if not pairs:
-                            for model_id in logical_index.get(key, {}):
-                                matches.setdefault(model_id, "possible")
+                    types = workflow_node_types(data)
+                    if types is None:
+                        continue  # Other project JSON is not a workflow.
+                    matches = match_models(data)
                     workflow = {
-                        "name": path.relative_to(user).as_posix(),
+                        "name": path.relative_to(user).as_posix() if path.is_relative_to(user) else path.as_posix(),
                         "path": str(path),
+                        "node_types": sorted(types),
                         "models": [{"id": model_id, "match": match} for model_id, match in matches.items()],
                     }
                     result["workflows"].append(workflow)

@@ -7,6 +7,12 @@ for (const [index, model] of samples.entries()) {
   model.last_loaded = model.last_used;
   model.last_referenced = model.last_used;
   model.use_count = model.days === null ? 0 : 5;
+  model.frequency = {
+    runs_30: model.days !== null && model.days <= 30 ? 7 : 0,
+    runs_90: model.days !== null && model.days <= 90 ? 16 : 0,
+    loads_30: model.days !== null && model.days <= 30 ? 2 : 0,
+    loads_90: model.days !== null && model.days <= 90 ? 4 : 0,
+  };
   model.protected = [8, 10, 11].includes(index);
   model.contentSignature = [2, 9].includes(index) ? 'cinematic-identical-weights' : model.id;
 }
@@ -54,6 +60,8 @@ const previewState = {
     trash_directory: 'F:\\ModelArchive',
     stale_days: 30,
     tracking_since: new Date(initialTime - 120 * 86400000).toISOString(),
+    audit_tracking_since: new Date(initialTime - 75 * 86400000).toISOString(),
+    workflow_directories: ['F:\\Projects\\ComfyWorkflows'],
   },
 };
 for (const [index, location, size] of [
@@ -84,7 +92,8 @@ function rebuildPreview() {
   const groups = new Map();
   for (const model of previewState.models) {
     model.status = !model.last_used
-      ? 'unknown'
+      ? (Date.now() - new Date(previewState.settings.tracking_since).getTime()) / 86400000 >=
+          previewState.settings.stale_days ? 'unobserved' : 'unknown'
       : (Date.now() - new Date(model.last_used).getTime()) / 86400000 >
           previewState.settings.stale_days
         ? 'stale'
@@ -196,13 +205,45 @@ async function simulatedRequest(path, options = {}) {
       roots,
       warnings: [],
       settings: previewState.settings,
+      tracking_available: true,
+      baseline_at: previewState.baseline_at ?? null,
+      node_audit: {
+        tracking_available: true,
+        tracking_since: previewState.settings.audit_tracking_since,
+        packs: [
+          { name: 'ComfyUI-KJNodes', nodes: [
+            { type: 'GetNode', status: 'recent', last_seen: new Date(initialTime - 2 * 86400000).toISOString(), workflows: [savedSamples[0].path] },
+            { type: 'ImageResizeKJv2', status: 'unobserved', last_seen: null, workflows: [] },
+          ] },
+          { name: 'ComfyUI-Impact-Pack', nodes: [
+            { type: 'FaceDetailer', status: 'recent', last_seen: new Date(initialTime - 86400000).toISOString(), workflows: [savedSamples[1].path] },
+          ] },
+        ],
+        frontend_or_unmapped: ['ComfyUI-ABGs-Helpers'],
+        unknown_owners: [],
+      },
       workflow_scan: {
-        workflows: built.workflows,
-        directories: ['D:\\AI\\ComfyUI\\user\\default\\workflows'],
+        workflows: built.workflows.map((workflow, index) => ({
+          ...workflow, node_types: [index === 0 ? 'GetNode' : index === 1 ? 'FaceDetailer' : 'KSampler'],
+        })),
+        scanned_at: new Date().toISOString(),
+        warnings: [],
+        directories: ['D:\\AI\\ComfyUI\\user\\default\\workflows', ...previewState.settings.workflow_directories],
       },
       copies: built.copies,
       trash: previewTrash(),
     };
+  } else if (path.endsWith('/workflow/open')) {
+    payload = { packs: ['ComfyUI-KJNodes'], models: [
+      { name: samples[2].logical_path, path: samples[2].path, match: 'resolved' },
+    ] };
+  } else if (path.endsWith('/workflow/baseline')) {
+    if (options.method === 'POST') {
+      previewState.baseline_at = new Date().toISOString();
+      payload = { created_at: previewState.baseline_at, warnings: [] };
+    } else {
+      payload = { missing: [], warnings: [], unchecked: [] };
+    }
   } else if (path.endsWith('/settings')) {
     if (options.method === 'POST') {
       if (!(body.stale_days > 0) || body.stale_days > 36500) {
@@ -304,6 +345,7 @@ async function simulatedRequest(path, options = {}) {
 }
 const api = { fetchApi: simulatedRequest };
 const app = {
+  graph: { serialize: () => ({ nodes: [] }) },
   extensionManager: {
     registerSidebarTab(tab) {
       tab.render(document.querySelector('#preview-launcher'));

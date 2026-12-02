@@ -121,3 +121,22 @@
   .abg-settings label, .abg-filters label { flex: 1 1 100%; }
   .abg-filters select { max-width: 100%; }
 }
+
+.abg-overview { grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }
+.abg-analytics .abg-stat-unobserved { border-top: 2px solid #8eacd1; }
+.abg-badge-unobserved { color: #bcd9ff; background: #263448; border-color: #4b6180; }
+.abg-workflow-directories { flex: 1 1 100%; }
+.abg-settings textarea { width: 100%; color: inherit; background: #252a33; border: 1px solid #4b5363; border-radius: 7px; padding: 9px 12px; font: inherit; resize: vertical; }
+.abg-frequency { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 9px; margin: 0; }
+.abg-frequency div { padding: 8px; border: 1px solid #414c60; border-radius: 4px; }
+.abg-frequency dt { color: #b3bfd0; }
+.abg-frequency dd { margin: 2px 0 0; font-weight: 650; }
+.abg-audit-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
+.abg-audit-toolbar small { align-self: center; }
+.abg-pack, .abg-scan-coverage, .abg-audit-result { margin-bottom: 10px; border: 1px solid #414b5c; border-radius: 7px; padding: 10px 13px; overflow-wrap: anywhere; }
+.abg-pack summary, .abg-scan-coverage summary { cursor: pointer; }
+.abg-pack summary span { color: #b3bfd0; margin-left: 0.5rem; }
+.abg-pack table { margin-top: 10px; }
+.abg-audit-result h3 { margin: 0 0 8px; font-size: 14px; }
+.abg-audit-result p, .abg-audit-result ul { margin: 4px 0 8px; }
+.abg-analytics .abg-workflow-link { min-height: 0; padding: 0; background: transparent; border: 0; color: #b8d9ff; text-decoration: underline; text-align: left; }

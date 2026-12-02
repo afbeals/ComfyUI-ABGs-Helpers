@@ -33,6 +33,18 @@ def register_routes(routes, analytics):
     async def inventory(request):
         return await respond(request, analytics.inventory)
 
+    @routes.post(PREFIX + "/workflow/open")
+    async def open_workflow(request):
+        return await respond(request, analytics.check_workflow, True)
+
+    @routes.post(PREFIX + "/workflow/baseline")
+    async def save_baseline(request):
+        return await respond(request, lambda _: analytics.save_workflow_baseline(), True)
+
+    @routes.get(PREFIX + "/workflow/baseline")
+    async def compare_baseline(request):
+        return await respond(request, analytics.compare_workflow_baseline)
+
     @routes.get(PREFIX + "/settings")
     async def settings(request):
         return await respond(request, analytics.store.settings)

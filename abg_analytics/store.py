@@ -3,7 +3,7 @@ import math
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -24,6 +24,15 @@ class Store:
                     last_loaded TEXT, last_referenced TEXT, use_count INTEGER NOT NULL,
                     signature TEXT
                 );
+                CREATE TABLE IF NOT EXISTS model_usage_days (
+                    day TEXT NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL,
+                    loads INTEGER NOT NULL, runs INTEGER NOT NULL,
+                    PRIMARY KEY (day, path, signature)
+                );
+                CREATE TABLE IF NOT EXISTS node_usage (
+                    node_type TEXT PRIMARY KEY, last_seen TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS workflow_baseline (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS moves (
                     id TEXT PRIMARY KEY, source TEXT NOT NULL, destination TEXT NOT NULL,
                     size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL,
@@ -41,6 +50,7 @@ class Store:
             if "fingerprint" not in {row["name"] for row in db.execute("PRAGMA table_info(moves)")}:
                 db.execute("ALTER TABLE moves ADD COLUMN fingerprint TEXT")
             db.execute("INSERT OR IGNORE INTO settings VALUES ('tracking_since', ?)", (json.dumps(now()),))
+            db.execute("INSERT OR IGNORE INTO settings VALUES ('audit_tracking_since', ?)", (json.dumps(now()),))
             previous = db.execute("SELECT value FROM settings WHERE key='trash_directory'").fetchone()
             if previous and json.loads(previous["value"]):
                 db.execute(
@@ -70,12 +80,12 @@ class Store:
                 db.close()
 
     def settings(self):
-        values = {"trash_directory": "", "stale_days": 30}
+        values = {"trash_directory": "", "stale_days": 30, "workflow_directories": []}
         with self.connection() as db:
             values.update({row["key"]: json.loads(row["value"]) for row in db.execute("SELECT * FROM settings")})
         return values
 
-    def configure(self, trash_directory, stale_days):
+    def configure(self, trash_directory, stale_days, workflow_directories=None):
         if (
             isinstance(stale_days, bool)
             or not isinstance(stale_days, (int, float))
@@ -91,6 +101,11 @@ class Store:
                     ("stale_days", json.dumps(stale_days)),
                 ],
             )
+            if workflow_directories is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO settings VALUES ('workflow_directories', ?)",
+                    (json.dumps(workflow_directories),),
+                )
             if trash_directory:
                 db.execute("INSERT OR IGNORE INTO trash_locations VALUES (?)", (str(Path(trash_directory) / "trash"),))
         return self.settings()
@@ -121,11 +136,18 @@ class Store:
         with self.connection() as db:
             return [row["path"] for row in db.execute("SELECT path FROM trash_locations ORDER BY path")]
 
-    def record(self, paths, source):
+    def record(self, paths, source, node_types=()):
+        paths = set(paths)
+        node_types = set(node_types)
+        if not paths and not node_types:
+            return
         timestamp = now()
+        day = datetime.fromisoformat(timestamp).date()
+        oldest = (day - timedelta(days=89)).isoformat()
         column = {"load": "last_loaded", "workflow": "last_referenced"}[source]
         with self.connection() as db:
-            for path in set(paths):
+            counters = []
+            for path in paths:
                 try:
                     info = Path(path).stat()
                 except OSError:
@@ -142,6 +164,50 @@ class Store:
                 """,
                     (path, timestamp, timestamp, signature),
                 )
+                counters.append((day.isoformat(), path, signature, int(source == "load"), int(source == "workflow")))
+            db.executemany(
+                """INSERT INTO model_usage_days VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(day, path, signature) DO UPDATE SET
+                loads=model_usage_days.loads+excluded.loads, runs=model_usage_days.runs+excluded.runs""",
+                counters,
+            )
+            db.execute("DELETE FROM model_usage_days WHERE day < ?", (oldest,))
+            db.executemany(
+                """INSERT INTO node_usage VALUES (?, ?)
+                ON CONFLICT(node_type) DO UPDATE SET last_seen=MAX(node_usage.last_seen, excluded.last_seen)""",
+                [(node_type, timestamp) for node_type in node_types],
+            )
+
+    def frequency(self, day):
+        recent = (day - timedelta(days=29)).isoformat()
+        oldest = (day - timedelta(days=89)).isoformat()
+        with self.connection() as db:
+            rows = db.execute(
+                """SELECT path, signature, SUM(CASE WHEN day >= ? THEN runs ELSE 0 END) AS runs_30,
+                SUM(CASE WHEN day >= ? THEN loads ELSE 0 END) AS loads_30,
+                SUM(runs) AS runs_90, SUM(loads) AS loads_90
+                FROM model_usage_days WHERE day BETWEEN ? AND ? GROUP BY path, signature""",
+                (recent, recent, oldest, day.isoformat()),
+            )
+            return {
+                (row["path"], row["signature"]): {
+                    key: row[key] for key in ("runs_30", "runs_90", "loads_30", "loads_90")
+                }
+                for row in rows
+            }
+
+    def node_history(self):
+        with self.connection() as db:
+            return dict(db.execute("SELECT node_type, last_seen FROM node_usage").fetchall())
+
+    def baseline(self):
+        with self.connection() as db:
+            row = db.execute("SELECT data FROM workflow_baseline WHERE id=1").fetchone()
+            return json.loads(row["data"]) if row else None
+
+    def save_baseline(self, data):
+        with self.connection() as db:
+            db.execute("INSERT OR REPLACE INTO workflow_baseline VALUES (1, ?)", (json.dumps(data),))
 
     def history(self):
         with self.connection() as db:

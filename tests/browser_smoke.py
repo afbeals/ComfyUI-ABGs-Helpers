@@ -29,7 +29,8 @@ async def run():
         for path in [local, external]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"dummy model weights")
-        analytics = Analytics(folders)
+        registry = {"LoraLoader": "nodes", "LegacyPortraitNode": "custom_nodes.PortraitPack"}
+        analytics = Analytics(folders, node_catalog=lambda: (registry, ()))
         workflow = base / "user" / "default" / "workflows" / "Portrait.json"
         workflow.parent.mkdir(parents=True, exist_ok=True)
         workflow.write_text(
@@ -49,7 +50,18 @@ async def run():
         @routes.get("/scripts/app.js")
         async def app_module(request):
             return web.Response(
-                text='export const app = {extensionManager:{registerSidebarTab(tab){tab.render(document.querySelector("#sidebar"));}},registerExtension(extension){extension.setup();}};',
+                text="""export const app = {
+                  graph: { serialize: () => ({ nodes: [{ type: "LoraLoader", widgets_values: ["flux2/sample.safetensors"] }] }) },
+                  extensionManager: { registerSidebarTab(tab) {
+                    const host = document.querySelector("#sidebar");
+                    if (location.search === "?legacy") return tab.render(host);
+                    const chart = document.createElement("button");
+                    chart.textContent = "ABG Model Analytics";
+                    chart.onclick = async () => { if (!(await tab.onToggle?.())) tab.render(host); };
+                    host.append(chart);
+                  }},
+                  registerExtension(extension){extension.setup();}
+                };""",
                 content_type="text/javascript",
             )
 
@@ -81,7 +93,7 @@ async def run():
                 page = await browser.new_page(viewport={"width": 1440, "height": 1050})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
-                await page.goto(f"http://127.0.0.1:{port}")
+                await page.goto(f"http://127.0.0.1:{port}/?legacy")
                 await page.get_by_role("button", name="Open ABG Model Analytics").click()
                 await page.get_by_text("Tracking since", exact=False).wait_for()
                 await page.get_by_label("Trash parent directory").fill(str(base / "cleanup"))
@@ -142,10 +154,46 @@ async def run():
                 )
                 await page.keyboard.press("Escape")
                 await page.get_by_role("dialog", name="ABG Model Analytics").wait_for(state="detached")
+                await page.set_viewport_size({"width": 1440, "height": 1050})
+                project = base / "project"
+                project.mkdir()
+                (project / "Archived portrait.json").write_text(json.dumps({"nodes": [{"type": "LegacyPortraitNode"}]}))
+                await page.goto(f"http://127.0.0.1:{port}/")
+                chart = page.get_by_role("button", name="ABG Model Analytics", exact=True)
+                dashboard = page.get_by_role("dialog", name="ABG Model Analytics")
+                await chart.wait_for()
+                assert not await dashboard.count()
+                await chart.click()
+                await page.get_by_text("Tracking since", exact=False).wait_for()
+                await page.get_by_role("button", name="Close model analytics", exact=True).click()
+                await dashboard.wait_for(state="detached")
+                await chart.click()
+                await page.get_by_text("Tracking since", exact=False).wait_for()
+                await page.get_by_text("Cleanup settings", exact=True).click()
+                await page.get_by_label("Additional workflow folders", exact=True).fill(str(project))
+                await page.get_by_role("button", name="Save settings", exact=True).click()
+                await page.get_by_role("button", name="Saved workflows (2)", exact=True).wait_for()
+                await page.get_by_role("button", name="Custom nodes", exact=True).click()
+                await page.get_by_role("button", name="Check open workflow", exact=True).click()
+                await page.get_by_role("heading", name="Open workflow · includes unsaved edits").wait_for()
+                await page.get_by_role("button", name="Save baseline", exact=True).click()
+                await page.get_by_role("status").filter(has_text="Baseline saved.").wait_for()
+                del registry["LegacyPortraitNode"]
+                await page.get_by_role("button", name="Compare with baseline", exact=True).click()
+                await page.get_by_text("LegacyPortraitNode unavailable", exact=False).wait_for()
+                captures = os.environ.get("ABG_CAPTURE_DIR")
+                if captures:
+                    await dashboard.screenshot(path=str(Path(captures) / "dependency-comparison.png"))
+                await (
+                    page.locator(".abg-audit-result")
+                    .get_by_role("button", name="Archived portrait.json", exact=False)
+                    .click()
+                )
+                await page.get_by_role("dialog", name="Archived portrait.json", exact=False).wait_for()
                 assert not errors, errors
                 await browser.close()
                 print(
-                    "Browser smoke passed: settings, discovery, protection, saved workflows, shadowing, exact duplicates, impact warnings, trash totals, preview/cancel, trash/restore, search, narrow viewport, Escape; no browser errors."
+                    "Browser smoke passed: settings, discovery, protection, saved workflows, shadowing, exact duplicates, impact warnings, trash totals, preview/cancel, trash/restore, search, narrow viewport, one-click reopen, open-workflow audit, baseline comparison; no browser errors."
                 )
         finally:
             await runner.cleanup()

@@ -41,6 +41,17 @@ async function request(path, body) {
   return result;
 }
 
+const utilityTabs = new Set(['roots', 'moves', 'workflows', 'nodes']);
+
+function recencyLabels(days) {
+  return {
+    stale: 'Previously used',
+    unobserved: `No use recorded in ${days} days`,
+    recent: 'Recently used',
+    unknown: 'Unknown history',
+  };
+}
+
 class Dashboard {
   constructor() {
     this.selected = new Set();
@@ -52,6 +63,11 @@ class Dashboard {
     this.workflow = '';
     this.busy = false;
     this.hashing = false;
+    this.nodeRecency = '';
+    this.nodeReferences = '';
+    this.openWorkflow = null;
+    this.comparison = null;
+    this.auditBusy = false;
   }
 
   open() {
@@ -67,6 +83,8 @@ class Dashboard {
       document.head.append(link);
     }
     this.selected.clear();
+    this.openWorkflow = null;
+    this.comparison = null;
     const dialog = document.createElement('dialog');
     dialog.className = 'abg-analytics';
     dialog.setAttribute('aria-labelledby', 'abg-title');
@@ -77,6 +95,8 @@ class Dashboard {
         <label>Recent within (days) <input name="stale_days" type="number" min="0.01" max="36500" step="any" required></label>
         <button type="submit" class="abg-primary">Save settings</button>
         <p id="abg-trash-help">Choose a directory on your ComfyUI computer. Files go into its trash/models/… subdirectory.</p>
+        <label class="abg-workflow-directories">Additional workflow folders <textarea name="workflow_directories" rows="2" spellcheck="false" aria-describedby="abg-folders-help"></textarea></label>
+        <p id="abg-folders-help">Enter one absolute path per line on the computer running ComfyUI.</p>
       </form></details>
       <div class="abg-message" role="status" aria-live="polite"></div>
       <div class="abg-overview" aria-label="Library overview"></div>
@@ -116,6 +136,7 @@ class Dashboard {
         await request('/settings', {
           trash_directory: form.elements.trash_directory.value,
           stale_days: Number(form.elements.stale_days.value),
+          workflow_directories: form.elements.workflow_directories.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
         });
         this.message('Settings saved.');
         await this.refresh();
@@ -149,7 +170,7 @@ class Dashboard {
   setBusy(value) {
     this.busy = value;
     this.dialog
-      ?.querySelectorAll('.abg-settings input, .abg-settings button, [data-action=close]')
+      ?.querySelectorAll('.abg-settings input, .abg-settings textarea, .abg-settings button, [data-action=close]')
       .forEach((element) => {
         element.disabled = value;
       });
@@ -173,6 +194,8 @@ class Dashboard {
       const form = dialog.querySelector('form');
       form.elements.trash_directory.value = data.settings.trash_directory;
       form.elements.stale_days.value = data.settings.stale_days;
+      form.elements.workflow_directories.value = (data.settings.workflow_directories ?? []).join('\n');
+      this.comparison = null;
       const settingsPanel = dialog.querySelector('.abg-settings-panel');
       if (!settingsPanel.dataset.initialized) {
         settingsPanel.open = !data.settings.trash_directory;
@@ -182,7 +205,9 @@ class Dashboard {
         ? `${data.settings.trash_directory} · ${data.settings.stale_days}-day recency window`
         : 'Choose a trash directory to enable moves';
       dialog.querySelector('.abg-history-note').textContent =
-        `Tracking since ${date(data.settings.tracking_since)}. Unknown history includes activity from before tracking began. Recency reflects successful loads and successful workflow references.`;
+        data.tracking_available === false
+          ? 'Usage tracking is unavailable. Existing activity records are still shown.'
+          : `Tracking since ${date(data.settings.tracking_since)}. Recency reflects successful loads and successful workflow references.`;
       for (const [field, values] of [
         ['kind', [...new Set(data.models.flatMap((model) => model.kinds))]],
         ['root', [...new Set(data.models.map((model) => model.root))]],
@@ -211,7 +236,7 @@ class Dashboard {
       .filter(
         (model) =>
           this.matchesTab(model) &&
-          (!this.kind || model.kinds.includes(this.kind)) &&
+          (this.tab === 'loras' || !this.kind || model.kinds.includes(this.kind)) &&
           (!this.root || model.root === this.root) &&
           (!this.workflow ||
             (model.workflows || []).some((workflow) => workflow.name === this.workflow)) &&
@@ -227,6 +252,7 @@ class Dashboard {
 
   matchesTab(model, tab = this.tab) {
     if (tab === 'all') return true;
+    if (tab === 'loras') return model.kinds.includes('loras') && model.status !== 'recent';
     if (tab === 'protected') return model.protected;
     if (tab === 'copies') return model.copies?.length || model.duplicate_paths?.length;
     return model.status === tab;
@@ -254,8 +280,16 @@ class Dashboard {
             : 'Same-name files',
       );
     if (identical.length) labels.push(`Identical content · ${identical.length + 1} files`);
+    const frequency = model.frequency ?? {};
+    const since = this.data.settings.audit_tracking_since;
+    const usage = since ? `<dl class="abg-frequency">
+      <div><dt>Runs in the last 30 days</dt><dd>${frequency.runs_30 ?? 0}</dd></div>
+      <div><dt>Runs in the last 90 days</dt><dd>${frequency.runs_90 ?? 0}</dd></div>
+      <div><dt>File loads in 30 / 90 days</dt><dd>${frequency.loads_30 ?? 0} / ${frequency.loads_90 ?? 0}</dd></div>
+      </dl><small>Counts tracked since ${escape(date(since))}. Windows use UTC calendar days and include today.</small>` : '';
+    if (usage) labels.push('Usage counts');
     if (!labels.length) return '';
-    return `<details class="abg-model-details"><summary>${escape(labels.join(' · '))}</summary><div>${this.workflowList(workflows)}${copies.map((copy) => `<p><strong>${escape(copy.kind)}: ${escape(copy.role)}</strong><small>ComfyUI currently resolves: ${escape(copy.active_path || 'Not resolved')}</small>${copy.other_paths.map((path) => `<small>Other location: ${escape(path)}</small>`).join('')}</p>`).join('')}${identical.length ? `<p><strong>Identical content verified with SHA-256</strong>${identical.map((path) => `<small>${escape(path)}</small>`).join('')}</p>` : copies.length ? '<p class="abg-detail-note">Matching names do not establish matching contents. Run an exact duplicate check to compare files.</p>' : ''}</div></details>`;
+    return `<details class="abg-model-details"><summary>${escape(labels.join(' · '))}</summary><div>${usage}${this.workflowList(workflows)}${copies.map((copy) => `<p><strong>${escape(copy.kind)}: ${escape(copy.role)}</strong><small>ComfyUI currently resolves: ${escape(copy.active_path || 'Not resolved')}</small>${copy.other_paths.map((path) => `<small>Other location: ${escape(path)}</small>`).join('')}</p>`).join('')}${identical.length ? `<p><strong>Identical content verified with SHA-256</strong>${identical.map((path) => `<small>${escape(path)}</small>`).join('')}</p>` : copies.length ? '<p class="abg-detail-note">Matching names do not establish matching contents. Run an exact duplicate check to compare files.</p>' : ''}</div></details>`;
   }
 
   async setProtection(model) {
@@ -307,23 +341,146 @@ class Dashboard {
     return `<div class="abg-trash-heading"><strong>${bytes(trash.size_bytes)} in trash</strong><span>${trash.file_count} files across ${trash.locations.length} locations</span></div><p class="abg-detail-note">Totals come from files on disk, including previous trash locations. Moving within one drive does not free its space. Trash is emptied manually.</p>${!trash.complete ? '<p class="abg-callout">Some locations are unavailable or contain skipped links. The total includes only files that could be scanned.</p>' : ''}${trash.locations.length ? `<details class="abg-trash-locations"><summary>Trash locations</summary><table><thead><tr><th>Directory</th><th>Size</th><th>Files</th></tr></thead><tbody>${trash.locations.map((location) => `<tr><td class="abg-path">${escape(location.path)}${location.current ? '<small>Current destination</small>' : '<small>Previous destination</small>'}${location.note ? `<small>${escape(location.note)}</small>` : ''}</td><td>${bytes(location.size_bytes)}</td><td>${location.file_count}</td></tr>`).join('')}</tbody></table></details>` : '<p>Configure a trash directory in Cleanup settings.</p>'}${trash.warnings.length ? `<details><summary>Trash scan notes</summary><ul>${trash.warnings.map((warning) => `<li>${escape(warning)}</li>`).join('')}</ul></details>` : ''}`;
   }
 
+  scanCoverage() {
+    const scan = this.data.workflow_scan;
+    if (!scan?.scanned_at) return '';
+    return `<details class="abg-scan-coverage"><summary>Scan coverage · ${escape(date(scan.scanned_at))} · ${scan.directories.length} folders · ${scan.warnings.length} warnings</summary>
+      ${scan.directories.length ? `<ul>${scan.directories.map((folder) => `<li>${escape(folder)}</li>`).join('')}</ul>` : '<p>No workflow folders scanned.</p>'}
+      ${scan.warnings.length ? `<ul>${scan.warnings.map((warning) => `<li class="abg-error">${escape(warning)}</li>`).join('')}</ul>` : ''}</details>`;
+  }
+
+  showWorkflow(workflow) {
+    if (!workflow) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'abg-analytics abg-confirm';
+    dialog.setAttribute('aria-labelledby', 'abg-workflow-title');
+    const models = new Map(this.data.models.map((model) => [model.id, model]));
+    const owners = new Map(
+      (this.data.node_audit?.packs ?? []).flatMap((pack) => pack.nodes.map((node) => [node.type, pack.name])),
+    );
+    const types = workflow.node_types ?? [];
+    dialog.innerHTML = `<header><div><h2 id="abg-workflow-title">${escape(workflow.name)}</h2><small>${escape(workflow.path)}</small></div><button type="button">Close</button></header>
+      <h3>Model references</h3>
+      ${workflow.models.length ? `<ul>${workflow.models.map((item) => `<li>${escape(models.get(item.id)?.logical_path ?? item.id)} · ${escape(item.match)}</li>`).join('')}</ul>` : '<p>No model references found.</p>'}
+      <h3>Node types</h3>
+      ${types.length ? `<ul>${types.map((type) => `<li>${escape(type)}${owners.has(type) ? ` · ${escape(owners.get(type))}` : ''}</li>`).join('')}</ul>` : '<p>No node types found.</p>'}`;
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  async auditAction(action) {
+    if (this.auditBusy) return;
+    const dialog = this.dialog;
+    this.auditBusy = true;
+    this.render();
+    try {
+      if (action === 'open') {
+        // Queue serialization can update widgets. Use the saved-workflow format instead.
+        const root = app.rootGraph ?? app.graph;
+        if (typeof root?.serialize !== 'function') throw new Error('The open workflow is unavailable.');
+        const result = await request('/workflow/open', root.serialize());
+        if (this.dialog === dialog) this.openWorkflow = result;
+      } else if (action === 'save') {
+        const result = await request('/workflow/baseline', {});
+        if (this.dialog !== dialog) return;
+        this.data.baseline_at = result.created_at;
+        this.comparison = null;
+        this.message(result.warnings.length ? 'Baseline saved with scan warnings.' : 'Baseline saved.');
+      } else {
+        const result = await request('/workflow/baseline');
+        if (this.dialog === dialog) this.comparison = result;
+      }
+    } catch (error) {
+      if (this.dialog === dialog) this.message(error.message, true);
+    } finally {
+      this.auditBusy = false;
+      this.render();
+    }
+  }
+
+  renderAudit(content, labels) {
+    const audit = this.data.node_audit ?? {};
+    const workflows = new Map((this.data.workflow_scan?.workflows ?? []).map((workflow) => [workflow.path, workflow]));
+    for (const item of this.comparison?.missing ?? []) {
+      if (!workflows.has(item.path)) workflows.set(item.path, { ...item, models: [] });
+    }
+    const byPath = (path) => `<button type="button" class="abg-workflow-link" data-workflow-path="${escape(path)}">${escape(workflows.get(path)?.name ?? path)}</button>`;
+    const packs = (audit.packs ?? []).map((pack) => ({
+      ...pack,
+      total: pack.nodes.length,
+      referenceCount: new Set(pack.nodes.flatMap((node) => node.workflows)).size,
+      lastSeen: pack.nodes.reduce((latest, node) => node.last_seen > (latest ?? '') ? node.last_seen : latest, null),
+      nodes: pack.nodes.filter((node) => (
+        (!this.nodeRecency || (
+          this.nodeRecency === 'not-recent' ? ['stale', 'unobserved'].includes(node.status) : node.status === this.nodeRecency
+        )) && (!this.nodeReferences || Boolean(node.workflows.length) === (this.nodeReferences === 'yes'))
+      )),
+    })).filter((pack) => pack.nodes.length);
+    const unavailable = [...(audit.frontend_or_unmapped ?? []), ...(audit.unknown_owners ?? [])];
+    const open = this.openWorkflow;
+    const comparison = this.comparison;
+    const disabled = this.auditBusy ? 'disabled' : '';
+    content.innerHTML = `<div class="abg-audit-toolbar">
+      <button type="button" data-audit="open" ${disabled}>Check open workflow</button>
+      <button type="button" data-audit="save" ${disabled}>${this.data.baseline_at ? 'Replace baseline' : 'Save baseline'}</button>
+      <button type="button" data-audit="compare" ${this.auditBusy || !this.data.baseline_at ? 'disabled' : ''}>Compare with baseline</button>
+      <small>${this.data.baseline_at ? `Baseline from ${escape(date(this.data.baseline_at))}` : 'Save a baseline before updating or removing packs.'}</small>
+      </div>
+      ${open ? `<section class="abg-audit-result"><h3>Open workflow · includes unsaved edits</h3>
+        <div><strong>Node packs</strong><p>${escape(open.packs.join(', ') || 'None identified')}</p></div>
+        <div><strong>Models</strong>${open.models.length ? `<ul>${open.models.map((model) => `<li title="${escape(model.path)}">${escape(model.name)} · ${escape(model.match)}</li>`).join('')}</ul>` : '<p>None identified</p>'}</div>
+        </section>` : ''}
+      ${comparison ? `<section class="abg-audit-result"><h3>Baseline comparison</h3>
+        ${comparison.missing.length ? `<ul>${comparison.missing.map((item) => `<li>${byPath(item.path)} · ${escape(item.type)} unavailable · ${escape(item.pack)}</li>`).join('')}</ul>` : '<p>No newly unavailable node types found in the workflows checked.</p>'}
+        ${comparison.unchecked.length || comparison.warnings.length ? `<details><summary>Incomplete comparison · ${comparison.unchecked.length} baseline workflows unchecked · ${comparison.warnings.length} warnings</summary>
+          <ul>${[...comparison.unchecked, ...comparison.warnings].map((item) => `<li>${escape(item)}</li>`).join('')}</ul></details>` : ''}
+        </section>` : ''}
+      ${this.scanCoverage()}
+      <div class="abg-audit-toolbar">
+        <label>Run activity <select data-node-recency aria-label="Run activity"><option value="">Any activity</option><option value="not-recent">No recent activity</option><option value="recent">Recently used</option><option value="unknown">Unknown history</option></select></label>
+        <label>Saved workflow references <select data-node-references aria-label="Saved workflow references"><option value="">Any reference count</option><option value="no">No saved references</option><option value="yes">Has saved references</option></select></label>
+        <small>${audit.tracking_available ? `Node activity tracked since ${escape(date(audit.tracking_since))}` : 'Node activity tracking is unavailable'}</small>
+      </div>
+      ${packs.length ? packs.map((pack) => `<details class="abg-pack" ${packs.length === 1 ? 'open' : ''}>
+        <summary><strong>${escape(pack.name)}</strong> <span>${pack.nodes.length === pack.total ? pack.total : `${pack.nodes.length} of ${pack.total}`} node types · ${pack.referenceCount} saved ${pack.referenceCount === 1 ? 'workflow' : 'workflows'}${pack.lastSeen ? ` · Last observed ${escape(age(pack.lastSeen))}` : ''}</span></summary>
+        <table><thead><tr><th>Node type</th><th>Last observed in a successful run</th><th>Saved workflow references</th></tr></thead><tbody>
+        ${pack.nodes.map((node) => `<tr><td>${escape(node.type)}</td><td><span class="abg-badge abg-badge-${escape(node.status)}">${escape(labels[node.status])}</span>${node.last_seen ? `<small>${escape(date(node.last_seen))}</small>` : ''}</td>
+        <td>${node.workflows.length ? node.workflows.map(byPath).join('<br>') : 'None found'}</td></tr>`).join('')}
+        </tbody></table></details>`).join('') : '<p class="abg-empty">No registered custom node types match these filters.</p>'}
+      ${unavailable.length ? `<details class="abg-pack"><summary>Audit unavailable · ${unavailable.length} entries</summary><p>Frontend-only extensions or entries without a confirmed owning pack.</p><ul>${unavailable.map((name) => `<li>${escape(name)}</li>`).join('')}</ul></details>` : ''}`;
+
+    for (const [selector, key] of [['[data-node-recency]', 'nodeRecency'], ['[data-node-references]', 'nodeReferences']]) {
+      const filter = content.querySelector(selector);
+      filter.value = this[key];
+      filter.onchange = () => {
+        this[key] = filter.value;
+        this.renderAudit(content, labels);
+        content.querySelector(selector).focus();
+      };
+    }
+    content.querySelectorAll('[data-audit]').forEach((button) => {
+      button.onclick = () => this.auditAction(button.dataset.audit);
+    });
+    content.querySelectorAll('[data-workflow-path]').forEach((button) => {
+      button.onclick = () => this.showWorkflow(workflows.get(button.dataset.workflowPath));
+    });
+  }
+
   async render() {
     if (!this.dialog || !this.data) return;
     const dialog = this.dialog;
     this.updateSelection();
-    dialog.querySelector('.abg-selection').hidden = ['roots', 'moves', 'workflows'].includes(
-      this.tab,
-    );
+    dialog.querySelector('.abg-selection').hidden = utilityTabs.has(this.tab);
+    const labels = recencyLabels(this.data.settings.stale_days);
     const navigation = dialog.querySelector('.abg-tabs');
     const overview = dialog.querySelector('.abg-overview');
     overview.innerHTML = `${[
-      [
-        'stale',
-        'Not used recently',
-        `No recorded activity in ${this.data.settings.stale_days} days`,
-      ],
-      ['unknown', 'Unknown history', 'Review separately · no usage evidence yet'],
-      ['recent', 'Recently used', `Active within ${this.data.settings.stale_days} days`],
+      ['stale', labels.stale, 'Last use falls outside the window'],
+      ['unobserved', labels.unobserved, 'Full window elapsed'],
+      ['unknown', labels.unknown, 'Incomplete tracking coverage'],
+      ['recent', labels.recent, `Active within ${this.data.settings.stale_days} days`],
     ]
       .map(([status, label, detail]) => {
         const models = this.data.models.filter((model) => model.status === status);
@@ -339,20 +496,23 @@ class Dashboard {
       };
     });
     const tabs = [
-      ['stale', 'Not recently used'],
-      ['unknown', 'Unknown history'],
-      ['recent', 'Recently used'],
+      ['stale', labels.stale],
+      ['unobserved', labels.unobserved],
+      ['unknown', labels.unknown],
+      ['recent', labels.recent],
+      ['loras', 'LoRAs'],
       ['all', 'All models'],
       ['protected', 'Protected'],
       ['copies', 'Copies'],
       ['workflows', 'Saved workflows'],
+      ['nodes', 'Custom nodes'],
       ['roots', 'Directories'],
       ['moves', 'Trash & history'],
     ];
     navigation.innerHTML = tabs
       .map(
         ([id, label]) =>
-          `<button type="button" data-tab="${id}" aria-pressed="${this.tab === id}">${label}${['roots', 'moves'].includes(id) ? '' : ` (${id === 'workflows' ? (this.data.workflow_scan?.workflows || []).length : this.data.models.filter((model) => this.matchesTab(model, id)).length})`}</button>`,
+          `<button type="button" data-tab="${id}" aria-pressed="${this.tab === id}">${label}${['roots', 'moves', 'nodes'].includes(id) ? '' : ` (${id === 'workflows' ? (this.data.workflow_scan?.workflows || []).length : this.data.models.filter((model) => this.matchesTab(model, id)).length})`}</button>`,
       )
       .join('');
     navigation.querySelectorAll('button').forEach((button) => {
@@ -361,13 +521,18 @@ class Dashboard {
         this.render();
       };
     });
-    dialog.querySelector('.abg-filters').hidden = ['roots', 'moves', 'workflows'].includes(
-      this.tab,
-    );
+    dialog.querySelector('.abg-filters').hidden = utilityTabs.has(this.tab);
+    const kindSelect = dialog.querySelector('[name="kind"]');
+    kindSelect.disabled = this.tab === 'loras';
+    kindSelect.value = this.tab === 'loras' ? 'loras' : this.kind;
     const content = dialog.querySelector('.abg-content');
+    if (this.tab === 'nodes') {
+      this.renderAudit(content, labels);
+      return;
+    }
     if (this.tab === 'workflows') {
       const workflows = this.data.workflow_scan?.workflows || [];
-      content.innerHTML = `<p class="abg-detail-note">Saved references help you review cleanup impact. They do not count as recent activity. Known loaders identify the active file; custom loaders are marked as possible references.</p>${workflows.length ? `<div class="abg-scroll"><table><caption>Saved workflow references</caption><thead><tr><th>Workflow</th><th>Active file references</th><th>Possible / fallback references</th><th>Action</th></tr></thead><tbody>${workflows.map((workflow, index) => `<tr><td class="abg-path"><strong>${escape(workflow.name)}</strong><small>${escape(workflow.path)}</small></td><td>${workflow.models.filter((model) => model.match === 'resolved').length}</td><td>${workflow.models.filter((model) => model.match !== 'resolved').length}</td><td><button data-workflow-index="${index}" aria-label="View models referenced by ${escape(workflow.name)}">View models</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="abg-empty"><strong>No saved workflows found.</strong><p>Save a workflow in ComfyUI, then rescan the library.</p></div>'}`;
+      content.innerHTML = `${this.scanCoverage()}<p class="abg-detail-note">Saved references help you review cleanup impact. They do not count as recent activity. Known loaders identify the active file; custom loaders are marked as possible references.</p>${workflows.length ? `<div class="abg-scroll"><table><caption>Saved workflow references</caption><thead><tr><th>Workflow</th><th>Active file references</th><th>Possible / fallback references</th><th>Action</th></tr></thead><tbody>${workflows.map((workflow, index) => `<tr><td class="abg-path"><strong>${escape(workflow.name)}</strong><small>${escape(workflow.path)}</small></td><td>${workflow.models.filter((model) => model.match === 'resolved').length}</td><td>${workflow.models.filter((model) => model.match !== 'resolved').length}</td><td><button data-workflow-index="${index}" aria-label="View models referenced by ${escape(workflow.name)}">View models</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="abg-empty"><strong>No saved workflows found.</strong><p>Save a workflow in ComfyUI, then rescan the library.</p></div>'}`;
       content.querySelectorAll('[data-workflow-index]').forEach((button) => {
         button.onclick = () => {
           this.workflow = workflows[Number(button.dataset.workflowIndex)].name;
@@ -404,7 +569,7 @@ class Dashboard {
     }
     const models = this.filteredModels();
     this.visible = models;
-    content.innerHTML = `<p class="abg-results-summary">${models.length} files · ${bytes(models.reduce((total, model) => total + model.size_bytes, 0))}${this.tab === 'stale' ? ` · Last recorded use more than ${escape(this.data.settings.stale_days)} days ago` : ''}${this.data.warnings.length ? ` · ${this.data.warnings.length} scan notes in Directories` : ''}</p>${this.tab === 'copies' ? `<div class="abg-copy-actions"><p>Same-name files may have different contents. Shadowed files are hidden by a higher-priority location in ComfyUI. Exact checks compare same-size files with SHA-256 and cache the results.</p><button data-check-duplicates ${this.hashing ? 'disabled' : ''}>${this.hashing ? 'Checking contents…' : 'Check exact duplicates'}</button></div>` : ''}${this.tab === 'unknown' ? '<p class="abg-callout">No recorded history is not the same as never used. These files may have been used before tracking began or by a loader we cannot observe.</p>' : ''}${models.length ? `<div class="abg-scroll"><table><caption class="abg-sr-only">Model inventory</caption><thead><tr><th><input type="checkbox" data-select-all aria-label="Select all movable files in this view"></th><th>Model / original path</th><th>Category</th><th>Size</th><th>Last activity</th><th>Status</th><th>Protection</th></tr></thead><tbody>${models.map((model) => `<tr><td><input type="checkbox" data-id="${model.id}" ${this.selected.has(model.id) ? 'checked' : ''} ${model.can_move ? '' : 'disabled'} aria-label="Select ${escape(model.path)}"></td><td class="abg-path"><strong>${escape(model.logical_path)}</strong><small>${escape(model.path)}</small>${model.disabled ? '<small>Disabled file</small>' : ''}${model.move_reason ? `<small>${escape(model.move_reason)}</small>` : ''}${this.modelDetails(model)}</td><td><span class="abg-category">${escape(model.kinds.join(', '))}</span></td><td class="abg-nowrap">${bytes(model.size_bytes)}</td><td title="${escape(`Loaded: ${date(model.last_loaded)}; Workflow reference: ${date(model.last_referenced)}`)}">${escape(age(model.last_used))}<small>${model.last_used ? escape(date(model.last_used)) : 'Tracking will update after use'}</small></td><td><span class="abg-badge abg-badge-${model.status}">${escape({ stale: 'Not recent', recent: 'Recent', unknown: 'Unknown' }[model.status])}</span></td><td><button class="abg-protect" data-protect="${model.id}" aria-pressed="${Boolean(model.protected)}" aria-label="${model.protected ? 'Unprotect' : 'Protect'} ${escape(model.path)}">${model.protected ? 'Protected' : 'Protect'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="abg-empty"><strong>No models match this view.</strong><p>Try another view or adjust your search and filters.</p></div>'}`;
+    content.innerHTML = `<p class="abg-results-summary">${models.length} files · ${bytes(models.reduce((total, model) => total + model.size_bytes, 0))}${this.tab === 'stale' ? ` · Last recorded use more than ${escape(this.data.settings.stale_days)} days ago` : ''}${this.data.warnings.length ? ` · ${this.data.warnings.length} scan notes in Directories` : ''}</p>${this.tab === 'copies' ? `<div class="abg-copy-actions"><p>Same-name files may have different contents. Shadowed files are hidden by a higher-priority location in ComfyUI. Exact checks compare same-size files with SHA-256 and cache the results.</p><button data-check-duplicates ${this.hashing ? 'disabled' : ''}>${this.hashing ? 'Checking contents…' : 'Check exact duplicates'}</button></div>` : ''}${this.tab === 'unknown' ? '<p class="abg-callout">Tracking does not cover the full window for these files.</p>' : ''}${models.length ? `<div class="abg-scroll"><table><caption class="abg-sr-only">Model inventory</caption><thead><tr><th><input type="checkbox" data-select-all aria-label="Select all movable files in this view"></th><th>Model / original path</th><th>Category</th><th>Size</th><th>Last activity</th><th>Status</th><th>Protection</th></tr></thead><tbody>${models.map((model) => `<tr><td><input type="checkbox" data-id="${model.id}" ${this.selected.has(model.id) ? 'checked' : ''} ${model.can_move ? '' : 'disabled'} aria-label="Select ${escape(model.path)}"></td><td class="abg-path"><strong>${escape(model.logical_path)}</strong><small>${escape(model.path)}</small>${model.disabled ? '<small>Disabled file</small>' : ''}${model.move_reason ? `<small>${escape(model.move_reason)}</small>` : ''}${this.modelDetails(model)}</td><td><span class="abg-category">${escape(model.kinds.join(', '))}</span></td><td class="abg-nowrap">${bytes(model.size_bytes)}</td><td title="${escape(`Loaded: ${date(model.last_loaded)}; Workflow reference: ${date(model.last_referenced)}`)}">${escape(age(model.last_used))}<small>${model.last_used ? escape(date(model.last_used)) : 'Tracking will update after use'}</small></td><td><span class="abg-badge abg-badge-${model.status}">${escape(labels[model.status])}</span></td><td><button class="abg-protect" data-protect="${model.id}" aria-pressed="${Boolean(model.protected)}" aria-label="${model.protected ? 'Unprotect' : 'Protect'} ${escape(model.path)}">${model.protected ? 'Protected' : 'Protect'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="abg-empty"><strong>No models match this view.</strong><p>Try another view or adjust your search and filters.</p></div>'}`;
     content.querySelectorAll('[data-protect]').forEach((button) => {
       button.onclick = () =>
         this.setProtection(this.data.models.find((model) => model.id === button.dataset.protect));
@@ -574,6 +739,10 @@ app.registerExtension({
         title: 'ABG Model Analytics',
         tooltip: 'Model usage and cleanup',
         type: 'custom',
+        onToggle() {
+          dashboard.open();
+          return true;
+        },
         render(element) {
           element.textContent = '';
           const button = document.createElement('button');

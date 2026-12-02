@@ -21,6 +21,12 @@ For KJNodes **Get** and **Set** nodes, **Get/Set pairings** shows the channel an
 
 Connections reads the same workflow graph with Nodes 2.0 enabled or disabled. If your frontend has a different inspector or the inspector is closed, open **Node Connections** from the sidebar, Extensions menu, or node context menu. For a shared subgraph with multiple instances, enter through the instance you want to trace so the tab can identify its parent connections.
 
+## Performance tools
+
+Open **Settings → ABGs Helpers → Performance → Enable performance tools**. The toggle is off by default. When enabled, Connections groups duplicate refresh requests within one frame and reads the current graph when it refreshes.
+
+Open **Extensions → Measure UI responsiveness** for a 20-second foreground sample. The panel reports frame gaps and, where the browser supports them, long animation frame timing. You can try hiding wires, reducing animations, or turning off live previews for 30 seconds. End the trial early from the panel. The panel restores the previous value if the trial setting has not changed in the meantime.
+
 ## ABG Model Analytics
 
 Personal model usage analytics and reversible cleanup for ComfyUI, including **ComfyUI Desktop on Windows** and custom model directories.
@@ -37,7 +43,7 @@ After frontend changes, regenerate it with `python scripts/build_preview.py`.
 
 - Discovers model paths from ComfyUI’s live `folder_paths` registry, including extra model paths, Desktop’s custom base directory, and paths added by other nodes. Also scans unregistered subdirectories within the default models tree.
 - Tracks each file by its full path, keeping same-named models in different directories separate.
-- Shows **Not recently used**, **Unknown history**, **Recently used**, and **All models**, with search, source/category filters, and sorting. The recency window defaults to 30 days and is configurable.
+- Shows **Previously used**, **No use recorded** over the full window, **Unknown history**, and **Recently used**. The **LoRAs** shortcut shows LoRAs due for review. Search, category, source, and sorting controls are available in the model inventory. The recency window defaults to 30 days and is configurable.
 - Moves only selected files into a configurable trash directory, with an explicit preview of each source and destination. Nothing is moved automatically.
 - Preserves `models/<category>/<subfolders>/<filename>` and provides **Trash & history → Restore**.
 - Requires ComfyUI’s generation queue to be idle before trashing or restoring.
@@ -65,7 +71,7 @@ If your setup has custom node paths beyond that base directory, use the actual `
 1. Fully quit ComfyUI Desktop.
 2. Extract the ZIP and place its `ComfyUI-ABGs-Helpers` folder inside `<your-base-directory>\custom_nodes\`.
 3. Verify the layout is `custom_nodes\ComfyUI-ABG-Model-Analytics\__init__.py`, with no extra nested folder.
-4. Restart Desktop. Open the **ABG Model Analytics** chart icon in the sidebar, then click **Open ABG Model Analytics**. It is also registered in the Extensions menu on modern frontends. Older frontends get a menu or floating button.
+4. Restart Desktop. Click the **ABG Model Analytics** chart icon in the sidebar to open the dashboard. Older frontends may show an **Open ABG Model Analytics** button in the sidebar or menu. Modern frontends also offer the Analytics command in the Extensions menu.
 
 No additional Python dependencies should be necessary; ComfyUI already includes `aiohttp`. No GPU libraries are added.
 
@@ -111,7 +117,7 @@ To add **model source locations**, configure them in ComfyUI/Desktop and restart
 
 **Protection/pinning:** click **Protect** beside a model to keep it out of cleanup selections. Protection is saved in the database by the file’s full path, survives restarts and replacements at that path, and is rechecked before moving. Changing protection invalidates existing move previews. Manually moving or renaming a file gives it a different path and requires protecting it there.
 
-**Saved workflow references:** expand the details under a model or open **Saved workflows**. The scanner reads JSON workflows under the ComfyUI user directory’s `workflows`, `default/workflows`, and other local user-profile `workflows` directories, including subfolders. Both UI-format workflows and API-format prompts are supported. It does not search arbitrary export folders elsewhere on disk, and it skips linked workflow folders/files and workflows larger than 32 MiB.
+**Saved workflow references:** expand the details under a model or open **Saved workflows**. The scanner reads JSON workflows under the ComfyUI user directory’s `workflows`, `default/workflows`, and other local user-profile `workflows` directories, including subfolders. To include project or archive workflows, add absolute server paths under **Cleanup settings → Additional workflow folders**. Both UI-format workflows and API-format prompts are supported, including nested subgraphs. The scanner skips linked workflow files, linked subfolders, and files larger than 32 MiB. **Scan coverage** shows the scan time, folders, and warnings.
 
 - **Resolves to this file:** a known loader/input identifies the model category, and ComfyUI resolves its relative filename to this file.
 - **Fallback copy:** another file currently has priority for that filename. This copy could be used if the higher-priority file is removed.
@@ -132,9 +138,17 @@ The extension records two kinds of evidence, displayed separately:
 
 The latest of these determines recency. Replacing or modifying a file at the same path resets its observed usage until it is used again, based on its size and modification time. ComfyUI’s own path resolution order identifies the active file when multiple roots contain the same relative name. Ambiguous references across model categories are skipped rather than assigned by basename. A few common loader input names provide category hints.
 
-**Unknown history does not mean never used.** Tracking starts when this extension is first installed. Filesystem access times are not used, and the original extension’s basename-based history is not imported. Third-party loaders that bypass `load_torch_file`, dynamically generated filenames, embeddings named only in prompt text, or custom cache behavior may not be observed. Treat usage as evidence to review, not a guarantee that a file can be removed.
+**Unknown history** means there is no activity record and the full window has not elapsed since tracking began, or tracking is unavailable. After the full window, a file with no record shows **No use recorded in N days**. Tracking starts when this extension is first installed. Filesystem access times are not used, and the original extension’s basename-based history is not imported. Third-party loaders that bypass `load_torch_file`, dynamically generated filenames, embeddings named only in prompt text, or custom cache behavior may not be observed. Treat usage as evidence to review, not a guarantee that a file can be removed.
 
 Supported model files include `.safetensors`, `.gguf`, `.ckpt`, `.pt`, `.pt2`, `.pth`, `.bin`, `.sft`, `.pkl`, `.onnx`, `.engine`, `.tflite`, and additional extensions registered by model categories. Disabled files with a `.disabled` suffix are included. Configuration files, previews, and other sidecars are left in place. Sharded models appear as individual weight files; select the complete set when moving them.
+
+Expand a model’s **Usage counts** for 30- and 90-day successful-run and file-load counts. Each successful run counts once per resolved file. Counts use UTC calendar days, include today, and start when this version is installed.
+
+## Custom node audit
+
+Open **Custom nodes** to review registered node types by pack. Saved-workflow references and last observed activity in a successful run have separate filters. Click a workflow name to inspect its dependencies. Activity history starts when the audit is installed. Frontend-only tools and entries without a confirmed owner have no node usage audit.
+
+Use **Check open workflow** to inspect model and pack references in the active graph, including unsaved edits. **Save baseline** stores the current registered custom node types referenced by saved workflows. After updating or removing a pack, choose **Compare with baseline** to find those workflows that still refer to a node type that is now unavailable. Scan warnings and unverified workflows appear in the comparison.
 
 ## File moves and recovery
 

@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 import time
@@ -5,18 +6,19 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .audit import activity_status, build_baseline, compare_baseline, owner, pack_audit
 from .copies import annotate_copies, check_duplicates
 from .inventory import discover_roots, fingerprint, path_key, scan, within
 from .moving import check_plain_path, move_no_replace, unique_destination, validate_trash_directory
 from .store import Store
 from .trash import summarize_trash
-from .workflows import scan_workflows
+from .workflows import model_matcher, scan_workflows, validate_workflow_directories, workflow_node_types
 
 log = logging.getLogger("ABGModelAnalytics")
 
 
 class Analytics:
-    def __init__(self, folder_paths, data_directory=None, queue_idle=None):
+    def __init__(self, folder_paths, data_directory=None, queue_idle=None, node_catalog=None):
         self.folder_paths = folder_paths
         directory = data_directory or Path(folder_paths.get_user_directory()) / "abg-model-analytics"
         self.store = Store(directory)
@@ -25,6 +27,8 @@ class Analytics:
         self.queue_idle = queue_idle or (lambda: True)
         self.plans = {}
         self.hash_lock = threading.Lock()
+        self.node_catalog = node_catalog or (lambda: ({}, ()))
+        self.tracking_available = True
 
     def _scan(self, trash_root=None):
         excluded = [Path(location) for location in self.store.trash_locations()]
@@ -72,7 +76,12 @@ class Analytics:
             settings = self.store.settings()
             roots, _ = discover_roots(self.folder_paths)
             directory = validate_trash_directory(values.get("trash_directory", settings["trash_directory"]), roots)
-            result = self.store.configure(directory, values.get("stale_days", settings["stale_days"]))
+            extra = (
+                validate_workflow_directories(values["workflow_directories"])
+                if "workflow_directories" in values
+                else None
+            )
+            result = self.store.configure(directory, values.get("stale_days", settings["stale_days"]), extra)
             self.plans.clear()
             return result
 
@@ -81,26 +90,26 @@ class Analytics:
         trash_root = Path(settings["trash_directory"]) / "trash" if settings["trash_directory"] else None
         models, roots, warnings = self._scan(trash_root)
         copies = annotate_copies(self.folder_paths, models, self.store.hashes())
-        workflows = scan_workflows(self.folder_paths, models)
-        warnings.extend(workflows.pop("warnings"))
+        workflows = self._scan_workflows(models, settings)
+        warnings.extend(workflows["warnings"])
         history = self.store.history()
         timestamp = datetime.now(timezone.utc)
+        frequency = self.store.frequency(timestamp.date())
+        registry, web_packs = self.node_catalog()
+        baseline = self.store.baseline()
         for model in models:
-            entry = history.get(path_key(model["path"]), {})
-            if entry.get("signature") != model["fingerprint"][2:]:
+            key = path_key(model["path"])
+            signature = model["fingerprint"][2:]
+            entry = history.get(key, {})
+            if entry.get("signature") != signature:
                 entry = {}  # A replacement at the same path has no observed usage yet.
             model.update({key: entry.get(key) for key in ("last_used", "last_loaded", "last_referenced")})
             model["use_count"] = entry.get("use_count", 0)
             last = model["last_used"]
-            model["status"] = (
-                "unknown"
-                if not last
-                else (
-                    "recent"
-                    if (timestamp - datetime.fromisoformat(last)).total_seconds() <= settings["stale_days"] * 86400
-                    else "stale"
-                )
+            model["status"] = activity_status(
+                last, settings["tracking_since"], self.tracking_available, timestamp, settings["stale_days"]
             )
+            model["frequency"] = frequency.get((key, json.dumps(signature)), {})
             model.pop("fingerprint")
             model.pop("references")
         return {
@@ -109,9 +118,57 @@ class Analytics:
             "warnings": warnings,
             "settings": settings,
             "workflow_scan": workflows,
+            "tracking_available": self.tracking_available,
+            "node_audit": pack_audit(
+                registry,
+                web_packs,
+                workflows["workflows"],
+                self.store.node_history(),
+                settings,
+                self.tracking_available,
+                timestamp,
+            ),
+            "baseline_at": baseline["created_at"] if baseline else None,
             "copies": copies,
             "trash": self.trash_summary(),
         }
+
+    def _scan_workflows(self, models, settings):
+        return scan_workflows(self.folder_paths, models, settings["workflow_directories"])
+
+    def check_workflow(self, data):
+        types = workflow_node_types(data)
+        if types is None:
+            raise ValueError("No supported open workflow was available.")
+        models, _, _ = self._scan()
+        matches = model_matcher(self.folder_paths, models)(data)
+        registry, _ = self.node_catalog()
+        return {
+            "models": [
+                {"name": model["logical_path"], "path": model["path"], "match": matches[model["id"]]}
+                for model in models
+                if model["id"] in matches
+            ],
+            "packs": sorted({pack for key in types if (pack := owner(registry.get(key)))}, key=str.casefold),
+        }
+
+    def save_workflow_baseline(self):
+        registry, _ = self.node_catalog()
+        if not registry:
+            raise ValueError("The ComfyUI node registry is unavailable.")
+        scan = self._scan_workflows([], self.store.settings())
+        baseline = build_baseline(registry, scan)
+        self.store.save_baseline(baseline)
+        return {"created_at": baseline["created_at"], "warnings": baseline["warnings"]}
+
+    def compare_workflow_baseline(self):
+        baseline = self.store.baseline()
+        if not baseline:
+            raise ValueError("Save a baseline before comparing.")
+        registry, _ = self.node_catalog()
+        if not registry:
+            raise ValueError("The ComfyUI node registry is unavailable.")
+        return compare_baseline(baseline, registry, self._scan_workflows([], self.store.settings()))
 
     def _ensure_idle(self):
         if self.active_executions or not self.queue_idle():
@@ -134,7 +191,7 @@ class Analytics:
                 raise ValueError("Configure the trash directory first.")
             trash = Path(directory) / "trash"
             models, _, _ = self._scan(trash)
-            scan_workflows(self.folder_paths, models)
+            self._scan_workflows(models, settings)
             annotate_copies(self.folder_paths, models, self.store.hashes())
             by_id = {model["id"]: model for model in models}
             rows, reserved = [], set()
@@ -183,7 +240,7 @@ class Analytics:
             if directory != plan["directory"]:
                 raise ValueError("Trash settings changed; preview again.")
             current_models, _, _ = self._scan(Path(directory) / "trash")
-            scan_workflows(self.folder_paths, current_models)
+            self._scan_workflows(current_models, settings)
             allowed = {model["id"]: model for model in current_models}
             # Validate the entire batch before changing any files.
             for row in plan["rows"]:
@@ -244,9 +301,11 @@ class Analytics:
         This is evidence of a successful workflow reference, not a claim that
         a weight file was reread or that every lazy branch was evaluated.
         """
-        from .tracker import referenced_paths
+        from .tracker import reachable_nodes, referenced_paths
 
         try:
-            self.store.record(referenced_paths(self.folder_paths, prompt, outputs), "workflow")
+            nodes = list(reachable_nodes(prompt, outputs))
+            types = {node["class_type"] for node in nodes if isinstance(node.get("class_type"), str)}
+            self.store.record(referenced_paths(self.folder_paths, prompt, outputs, nodes=nodes), "workflow", types)
         except Exception:
             log.exception("Could not record workflow references; generation continues normally.")
