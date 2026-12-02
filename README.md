@@ -1,4 +1,21 @@
-# ComfyUI ABG Model Analytics
+# ComfyUI ABGs Helpers
+
+A suite of ComfyUI tools with one installation.
+
+- **Node Connections** lists the direct links into and out of the selected node and lets you jump to a connected node.
+- **ABG Model Analytics** tracks model usage and provides an inventory and reversible cleanup.
+
+Model Analytics was migrated from [ComfyUI-ABG-Model-Analytics](https://github.com/afbeals/ComfyUI-ABG-Model-Analytics). It retains its routes and database path. Quit ComfyUI and move the old ABG Model Analytics package out of `custom_nodes` before installing Helpers, so it does not register the same routes twice.
+
+## Node Connections
+
+1. Open a workflow and select a node.
+2. Open the Properties panel and choose **Connections**. **Inputs** shows upstream links and **Outputs** shows downstream links. Each row shows the two ports, data type, connected node ID, and link ID. Outputs with multiple targets get one row per link.
+3. Choose **Go to** to center the canvas on the connected node and select it. The list follows your selection. It also updates when links change.
+
+Connections reads the same workflow graph with Nodes 2.0 enabled or disabled. The Properties tab integration uses the frontend's panel markup. If your frontend has a different inspector or the inspector is closed, use **Node Connections** in the sidebar or open it from the Extensions menu or the node context menu. Graph-boundary ports inside subgraphs are labeled as such.
+
+## ABG Model Analytics
 
 Personal model usage analytics and reversible cleanup for ComfyUI, including **ComfyUI Desktop on Windows** and custom model directories.
 
@@ -40,7 +57,7 @@ If your setup has custom node paths beyond that base directory, use the actual `
 ### Install from the supplied ZIP
 
 1. Fully quit ComfyUI Desktop.
-2. Extract the ZIP and place its `ComfyUI-ABG-Model-Analytics` folder inside `<your-base-directory>\custom_nodes\`.
+2. Extract the ZIP and place its `ComfyUI-ABGs-Helpers` folder inside `<your-base-directory>\custom_nodes\`.
 3. Verify the layout is `custom_nodes\ComfyUI-ABG-Model-Analytics\__init__.py`, with no extra nested folder.
 4. Restart Desktop. Open the **ABG Model Analytics** chart icon in the sidebar, then click **Open ABG Model Analytics**. It is also registered in the Extensions menu on modern frontends. Older frontends get a menu or floating button.
 
@@ -54,7 +71,7 @@ With Git installed, run in PowerShell:
 $customNodes = Join-Path $comfyBase 'custom_nodes'
 if (!(Test-Path $customNodes -PathType Container)) { throw 'Choose your actual custom_nodes directory first.' }
 Set-Location $customNodes
-git clone https://github.com/afbeals/ComfyUI-ABG-Model-Analytics.git
+git clone https://github.com/afbeals/ComfyUI-ABGs-Helpers.git
 ```
 
 If the repository is private, authenticate Git using your own GitHub account. No GitHub token is needed by the extension itself. Restart Desktop after installation or updates.
@@ -149,8 +166,11 @@ python -m unittest discover -s tests -v
 ruff check .
 ruff format --check .
 node --check web/js/main.js
+node --check web/js/connections.js
+node --test tests/connections.test.mjs
 playwright install chromium
 python -m tests.browser_smoke
+python -m tests.connections_smoke
 python scripts/build_preview.py
 python -m tests.preview_smoke
 ```

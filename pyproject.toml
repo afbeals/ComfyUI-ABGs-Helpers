@@ -1,13 +1,13 @@
 [project]
-name = "comfyui-abg-model-analytics"
-version = "0.2.0"
-description = "Personal ComfyUI model usage analytics and reversible model cleanup."
+name = "comfyui-abgs-helpers"
+version = "0.1.0"
+description = "ComfyUI tools for inspecting node connections and managing model usage."
 requires-python = ">=3.10"
 license = { text = "LicenseRef-Bennowan-NonCommercial" }
 dependencies = ["aiohttp>=3.9,<4"]
 
 [project.urls]
-Repository = "https://github.com/afbeals/ComfyUI-ABG-Model-Analytics"
+Repository = "https://github.com/afbeals/ComfyUI-ABGs-Helpers"
 
 [tool.ruff]
 target-version = "py310"
