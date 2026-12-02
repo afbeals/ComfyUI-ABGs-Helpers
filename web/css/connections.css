@@ -126,13 +126,24 @@
   margin-bottom: 0.65rem;
 }
 
+.abg-connections-controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 60%;
+}
+
+.abg-connections-history [data-connection-action="clear"] {
+  margin-inline-start: auto;
+}
+
 .abg-connections-go:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
 .abg-connections-go[aria-pressed="true"] {
-  background: var(--comfy-menu-secondary-bg, color-mix(in srgb, currentColor 18%, transparent));
+  background: color-mix(in srgb, var(--abg-connection-color, currentColor) 20%, transparent);
+  border-color: var(--abg-connection-color, currentColor);
 }
 
 .abg-connections-port + .abg-connections-port {
@@ -169,7 +180,8 @@
 }
 
 .abg-connections-row-active {
-  background: color-mix(in srgb, #48d5ff 14%, transparent);
+  background: color-mix(in srgb, var(--abg-connection-color) 14%, transparent);
+  box-shadow: inset 3px 0 var(--abg-connection-color);
 }
 
 .abg-connections-targets {

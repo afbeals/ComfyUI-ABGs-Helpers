@@ -28,7 +28,7 @@ function assetStyle() {
 }
 
 const highlighter = createLinkHighlighter(() => app.canvas);
-const navigation = createNavigator(() => app.canvas, () => highlighter.clear());
+const navigation = createNavigator(() => app.canvas, () => highlighter.clearHighlight());
 
 function action(label, key) {
   const item = button(label, 'abg-connections-go');
@@ -49,17 +49,18 @@ function drawConnections(container) {
   function rowItem(row, graph, node) {
     const entry = element('li', 'abg-connections-row');
     entry.title = `Link #${row.id}`;
-    entry.classList.toggle('abg-connections-row-active', Boolean(row.mode));
+    entry.classList.toggle('abg-connections-row-active', Boolean(row.mark));
+    if (row.mark) entry.style.setProperty('--abg-connection-color', row.mark.color);
 
     const details = button('', 'abg-connections-detail');
     details.dataset.connectionAction = `highlight-${row.id}`;
-    details.setAttribute('aria-pressed', String(Boolean(row.mode)));
+    details.setAttribute('aria-pressed', String(Boolean(row.mark)));
     details.append(
       element('strong', '', row.title),
       element('span', 'abg-connections-meta', `${row.remoteSlot} · ${row.type}${row.boundary ? '' : ` · Node #${row.endpointId}`}`),
     );
     const highlight = () => {
-      highlighter.click(graph, node, row.id, false);
+      highlighter.toggle(graph, node, row.id, 'highlight');
       refresh();
     };
     details.addEventListener('click', highlight);
@@ -73,14 +74,17 @@ function drawConnections(container) {
     entry.append(details);
 
     const controls = element('div', 'abg-connections-controls');
-    const focus = action('Focus', `focus-${row.id}`);
-    focus.setAttribute('aria-pressed', String(row.mode === 'focus'));
-    focus.setAttribute('aria-label', `Focus connection to ${row.title}, node #${row.endpointId}`);
-    focus.addEventListener('click', () => {
-      highlighter.click(graph, node, row.id, true);
-      refresh();
-    });
-    controls.append(focus);
+    for (const [label, mode] of [['Focus', 'focused'], ['Pin', 'pinned']]) {
+      const toggle = action(label, `${mode}-${row.id}`);
+      toggle.setAttribute('aria-pressed', String(Boolean(row.mark?.[mode])));
+      const endpoint = row.boundary ? row.title : `${row.title}, node #${row.endpointId}`;
+      toggle.setAttribute('aria-label', `${label} connection to ${endpoint}`);
+      toggle.addEventListener('click', () => {
+        highlighter.toggle(graph, node, row.id, mode);
+        refresh();
+      });
+      controls.append(toggle);
+    }
 
     function goButton(target, text, index) {
       const go = action(text, `go-${row.id}-${index}`);
@@ -112,12 +116,16 @@ function drawConnections(container) {
     const node = selectedNode(canvas);
     const location = navigation.current();
     const history = navigation.status(location);
-    const active = highlighter.active;
-    const decorate = (rows, upstream) => rows.map((row) => ({
-      ...row,
-      mode: active?.graph === graph && active?.node === node && active?.id === row.id ? active.mode : undefined,
-      targets: navigation.targets(location, row, upstream),
-    }));
+    const { marks } = highlighter.sync();
+    const hasMarks = highlighter.hasMarks();
+    const decorate = (rows, upstream) => rows.map((row) => {
+      const mark = marks.get(row.id);
+      return {
+        ...row,
+        mark: mark && { color: mark.color, focused: mark.focused, pinned: mark.pinned },
+        targets: navigation.targets(location, row, upstream),
+      };
+    });
     const connections = node && nodeConnections(graph, node);
     const data = node && {
       title: nodeTitle(node),
@@ -125,7 +133,7 @@ function drawConnections(container) {
       inputs: decorate(connections.inputs, true),
       outputs: decorate(connections.outputs, false),
     };
-    const serialized = JSON.stringify({ data, history }, (key, value) =>
+    const serialized = JSON.stringify({ data, history, hasMarks }, (key, value) =>
       key === 'targets' ? value.map((target) => [target.id, targetLabel(target)]) : value,
     );
     if (previousGraph === graph && previousNode === node && previousData === serialized) return;
@@ -141,6 +149,14 @@ function drawConnections(container) {
       control.addEventListener('click', () => void jump(navigation[key]));
       toolbar.append(control);
     }
+    const clear = action('Clear', 'clear');
+    clear.title = 'Clear all focused, pinned, and highlighted connections';
+    clear.disabled = !hasMarks;
+    clear.addEventListener('click', () => {
+      highlighter.clear();
+      refresh();
+    });
+    toolbar.append(clear);
     const fragments = [toolbar];
     if (!data) {
       fragments.push(element('p', 'abg-connections-meta', 'Select one node to inspect its connections.'));
@@ -203,7 +219,7 @@ function nativeInspector() {
     let timer;
 
     function setOpen(open) {
-      if (!open && !panel.hidden && timer !== undefined) highlighter.clear();
+      if (!open && !panel.hidden && timer !== undefined) highlighter.clearHighlight();
       tab.setAttribute('aria-selected', String(open));
       tab.tabIndex = open ? 0 : -1;
       panel.hidden = !open;
@@ -312,7 +328,7 @@ function setupSidebar() {
         timer = setInterval(refresh, 200);
       },
       destroy() {
-        highlighter.clear();
+        highlighter.clearHighlight();
         clearInterval(timer);
       },
     });
@@ -336,7 +352,7 @@ function openDialog() {
   const timer = setInterval(refresh, 200);
   close.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
-    highlighter.clear();
+    highlighter.clearHighlight();
     clearInterval(timer);
     dialog.remove();
   }, { once: true });
@@ -361,6 +377,7 @@ app.registerExtension({
   setup() {
     assetStyle();
     navigation.current();
+    highlighter.sync();
     nativeInspector();
     setupSidebar();
     if (typeof app.extensionManager?.registerSidebarTab !== 'function') {

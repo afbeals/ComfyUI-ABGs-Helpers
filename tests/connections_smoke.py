@@ -25,10 +25,10 @@ PAGE = """<!doctype html><html lang="en"><title>Connections test host</title>
 
 APP = """
 const legacy = location.search.includes('legacy');
-const loader = { id: 1, title: 'Load Image', outputs: [{ name: 'IMAGE', links: [9] }] };
-const save = { id: 2, title: 'Save Image', inputs: [{ name: 'images', link: 9 }],
+const loader = { id: 1, title: 'Load Image', boundingRect: [8, 23, 35, 38], outputs: [{ name: 'IMAGE', links: [9] }] };
+const save = { id: 2, title: 'Save Image', boundingRect: [95, 30, 50, 78], inputs: [{ name: 'images', link: 9 }],
   outputs: [{ name: 'IMAGE', links: [10] }] };
-const preview = { id: 3, title: 'Preview Image', inputs: [{ name: 'images', link: 10 }] };
+const preview = { id: 3, title: 'Preview Image', boundingRect: [185, 68, 35, 44], inputs: [{ name: 'images', link: 10 }] };
 const path = (y) => {
   const wire = new Path2D();
   wire.moveTo(20, y);
@@ -94,6 +94,12 @@ window.pixel = (selector, y) => {
   const ratio = layer.width / layer.clientWidth;
   return layer.getContext('2d').getImageData(120 * ratio, y * ratio, 1, 1).data[3];
 };
+window.rgba = (x, y) => {
+  const layer = document.querySelector('.abg-connections-overlay');
+  if (!layer) return [];
+  const ratio = layer.width / layer.clientWidth;
+  return Array.from(layer.getContext('2d').getImageData(x * ratio, y * ratio, 1, 1).data);
+};
 window.disconnect = () => { loader.outputs[0].links = []; save.inputs[0].link = null; delete links[9]; };
 export const app = {
   canvas,
@@ -148,25 +154,56 @@ async def run():
                 await page.wait_for_function("window.pixel('.abg-connections-overlay', 45) > 0")
                 assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") > 0
 
+                await page.wait_for_function("window.rgba(4, 41)[3] > 0 && window.rgba(91, 65)[3] > 0")
+                assert await page.evaluate("window.rgba(4, 41).slice(0, 3)") == [81, 217, 255]
                 input_focus = panel.get_by_role("button", name="Focus connection to Load Image, node #1")
                 output_focus = panel.get_by_role("button", name="Focus connection to Preview Image, node #3")
+                input_pin = panel.get_by_role("button", name="Pin connection to Load Image, node #1")
+                output_pin = panel.get_by_role("button", name="Pin connection to Preview Image, node #3")
                 await input_focus.click()
                 await expect(input_focus).to_have_attribute("aria-pressed", "true")
                 assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") == 0
                 await output_focus.click()
-                await page.wait_for_function("window.pixel('.abg-connections-overlay', 90) > 0")
-                assert await page.evaluate("window.pixel('.abg-connections-overlay', 45)") == 0
+                await page.wait_for_function(
+                    "window.pixel('.abg-connections-overlay', 45) > 0 && "
+                    "window.pixel('.abg-connections-overlay', 90) > 0"
+                )
+                await expect(input_focus).to_have_attribute("aria-pressed", "true")
+                await expect(output_focus).to_have_attribute("aria-pressed", "true")
+                assert await page.evaluate("window.rgba(181, 105).slice(0, 3)") == [255, 159, 117]
                 await output_focus.click()
                 await expect(output_focus).to_have_attribute("aria-pressed", "false")
-                assert await page.evaluate("window.pixel('#canvas-host canvas', 45)") > 0
-                await expect(page.locator("#native-content")).to_be_hidden()
+                await page.wait_for_function("window.pixel('.abg-connections-overlay', 90) == 0")
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") == 0
+
+                await input_pin.click()
+                await output_pin.click()
+                await input_focus.click()
+                await expect(input_pin).to_have_attribute("aria-pressed", "true")
+                await expect(output_pin).to_have_attribute("aria-pressed", "true")
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") > 0
+
                 await panel.get_by_role("button", name="Go to Load Image, node #1").click()
                 await expect(panel.get_by_role("heading", name="Outputs (1)")).to_be_visible()
                 assert await page.evaluate("window.centeredOn") == 1
+                await page.wait_for_function(
+                    "window.pixel('.abg-connections-overlay', 45) > 0 && "
+                    "window.pixel('.abg-connections-overlay', 90) > 0"
+                )
                 await panel.get_by_role("button", name="Back").click()
                 await expect(panel.get_by_text("Save Image · Node #2")).to_be_visible()
+                await expect(input_pin).to_have_attribute("aria-pressed", "true")
+                await expect(output_pin).to_have_attribute("aria-pressed", "true")
+                await output_pin.click()
+                await expect(output_pin).to_have_attribute("aria-pressed", "false")
+                await expect(input_pin).to_have_attribute("aria-pressed", "true")
+                await output_pin.click()
                 await panel.get_by_role("button", name="Forward").click()
                 await expect(panel.get_by_text("Load Image · Node #1")).to_be_visible()
+                clear = panel.get_by_role("button", name="Clear")
+                await clear.click()
+                await expect(clear).to_be_disabled()
+                await expect(page.locator(".abg-connections-overlay")).to_have_count(0)
 
                 await page.evaluate("window.disconnect()")
                 await expect(panel.get_by_text("No connected outputs.")).to_be_visible()
