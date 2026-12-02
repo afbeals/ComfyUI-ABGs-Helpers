@@ -22,33 +22,52 @@ function slotName(slot, index) {
   return slot?.label || slot?.name || `Slot ${index + 1}`;
 }
 
-export function nodeConnections(graph, node) {
+function connectionRow(graph, node, link, id, incoming) {
+  const localIndex = incoming ? link.target_slot : link.origin_slot;
+  const endpointId = incoming ? link.origin_id : link.target_id;
+  const endpointIndex = incoming ? link.origin_slot : link.target_slot;
+  const endpoint = findNode(graph, endpointId);
+  const boundary = String(endpointId) === (incoming ? '-10' : '-20');
+  const ports = boundary
+    ? (incoming ? graph.inputNode : graph.outputNode)?.slots
+    : (incoming ? endpoint?.outputs : endpoint?.inputs);
+  const port = ports?.[endpointIndex];
+  const slot = (incoming ? node.inputs : node.outputs)?.[localIndex];
+  const row = {
+    id,
+    localSlot: slotName(slot, localIndex),
+    localIndex,
+    remoteSlot: slotName(port, endpointIndex),
+    type: String(link.type ?? slot?.type ?? port?.type ?? '*'),
+    endpointId,
+    boundary,
+    title: endpoint ? nodeTitle(endpoint) : boundary ? (incoming ? 'Subgraph input' : 'Subgraph output') : 'Missing node',
+  };
+  if (link.linkIds) {
+    row.linkIds = link.linkIds;
+    row.via = link.via;
+    row.muted = link.muted;
+  }
+  return row;
+}
+
+export function nodeConnections(graph, node, projection) {
   function rows(slots, incoming) {
-    return (slots ?? []).flatMap((slot, index) => {
+    const direct = (slots ?? []).flatMap((slot) => {
       const ids = incoming ? [slot.link] : (slot.links ?? []);
-      return ids.filter((id) => id != null).flatMap((id) => {
+      return ids.filter((id) => id != null && !projection?.hidden.has(id)).flatMap((id) => {
         const link = findLink(graph, id);
-        if (!link) return [];
-        const endpointId = incoming ? link.origin_id : link.target_id;
-        const endpointIndex = incoming ? link.origin_slot : link.target_slot;
-        const endpoint = findNode(graph, endpointId);
-        const boundary = String(endpointId) === (incoming ? '-10' : '-20');
-        const ports = boundary
-          ? (incoming ? graph.inputNode : graph.outputNode)?.slots
-          : (incoming ? endpoint?.outputs : endpoint?.inputs);
-        const port = ports?.[endpointIndex];
-        return [{
-          id,
-          localSlot: slotName(slot, index),
-          localIndex: index,
-          remoteSlot: slotName(port, endpointIndex),
-          type: String(link.type ?? slot.type ?? port?.type ?? '*'),
-          endpointId,
-          boundary,
-          title: endpoint ? nodeTitle(endpoint) : boundary ? (incoming ? 'Subgraph input' : 'Subgraph output') : 'Missing node',
-        }];
+        return link ? [connectionRow(graph, node, link, id, incoming)] : [];
       });
     });
+    if (!projection?.shortcuts.size) return direct;
+    const shortcuts = [];
+    for (const [id, link] of projection.shortcuts) {
+      if (String(incoming ? link.target_id : link.origin_id) === String(node.id)) {
+        shortcuts.push(connectionRow(graph, node, link, id, incoming));
+      }
+    }
+    return [...direct, ...shortcuts].sort((a, b) => a.localIndex - b.localIndex);
   }
 
   return {

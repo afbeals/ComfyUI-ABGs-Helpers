@@ -15,6 +15,8 @@ Model Analytics was migrated from [ComfyUI-ABG-Model-Analytics](https://github.c
 4. Use **Pin focused** next to **Clear** to keep every focused wire highlighted even after you turn Focus off. When every focused wire is pinned, **Unpin focused** removes their pins. Pins and focus remain available when you return to the same graph during the workflow session. Click **Clear** at the top to remove all pins, highlights, and focus and restore normal visibility.
 5. Use **Go to** to center and select the destination. It follows connections into or out of subgraphs, with a destination menu when a single boundary port feeds several nodes. **Back** and **Forward** retrace those jumps, including across subgraphs.
 
+**Skip inactive nodes** switches the current canvas and Connections list to a view that omits wires touching muted or bypassed nodes. Dashed shortcuts link compatible upstream and downstream ports where the original wiring supports a path. Shortcuts through muted nodes are marked **Visual only** in the list. The toggle changes the display without editing the graph or execution. Turn it off to inspect the original wires.
+
 Connections reads the same workflow graph with Nodes 2.0 enabled or disabled. If your frontend has a different inspector or the inspector is closed, open **Node Connections** from the sidebar, Extensions menu, or node context menu. For a shared subgraph with multiple instances, enter through the instance you want to trace so the tab can identify its parent connections.
 
 ## ABG Model Analytics

@@ -214,3 +214,11 @@
   z-index: 8;
   pointer-events: none;
 }
+
+.abg-connections-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  margin-bottom: 0.65rem;
+}

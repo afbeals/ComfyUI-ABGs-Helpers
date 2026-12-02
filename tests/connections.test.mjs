@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { navigateToNode, nodeConnections, selectedNode } from '../web/js/connections-graph.mjs';
 
+import { inactiveProjection } from '../web/js/connections-inactive.mjs';
 import { createLinkHighlighter } from '../web/js/connections-highlight.mjs';
 import { connectionTargets, createNavigator } from '../web/js/connections-navigation.mjs';
 
@@ -143,4 +144,62 @@ test('assigns unique colors to ten focused wires and generates colors for additi
   assert.equal(colors.length, 12);
   assert.equal(new Set(colors).size, 12);
   assert.ok(colors.slice(0, 10).every((color) => color.startsWith('#')));
+});
+
+test('projects a mixed inactive chain from either endpoint and leaves normal wires intact', () => {
+  const source = { id: 31, outputs: [{ name: 'IMAGE', links: [10, 13] }] };
+  const mute = { id: 32, mode: 2, title: 'Muted resize',
+    inputs: [{ type: 'IMAGE', link: 10 }], outputs: [{ type: 'IMAGE', links: [11] }] };
+  const bypass = { id: 33, mode: 4, title: 'Bypassed upscale',
+    inputs: [{ type: 'IMAGE', link: 11 }], outputs: [{ type: 'IMAGE', links: [12] }] };
+  const save = { id: 34, inputs: [{ type: 'IMAGE', link: 12 }] };
+  const preview = { id: 35, inputs: [{ type: 'IMAGE', link: 13 }] };
+  const nodes = [source, mute, bypass, save, preview];
+  const links = {
+    10: { origin_id: 31, origin_slot: 0, target_id: 32, target_slot: 0, type: 'IMAGE' },
+    11: { origin_id: 32, origin_slot: 0, target_id: 33, target_slot: 0, type: 'IMAGE' },
+    12: { origin_id: 33, origin_slot: 0, target_id: 34, target_slot: 0, type: 'IMAGE' },
+    13: { origin_id: 31, origin_slot: 0, target_id: 35, target_slot: 0, type: 'IMAGE' },
+  };
+  for (const lookup of [{ links }, { getLink: (id) => links[id] }]) {
+    const graph = { nodes, getNodeById: (id) => nodes.find((node) => node.id === id), ...lookup };
+    const projection = inactiveProjection(graph);
+    assert.deepEqual([...projection.hidden], [10, 11, 12]);
+    const shortcut = [...projection.shortcuts.values()][0];
+    assert.deepEqual(shortcut.linkIds, [10, 11, 12]);
+    assert.deepEqual(shortcut.via.map((step) => step.mode), ['Muted', 'Bypassed']);
+    assert.equal(shortcut.muted, true);
+    assert.deepEqual(nodeConnections(graph, source, projection).outputs.map((row) => row.endpointId), [35, 34]);
+    assert.equal(nodeConnections(graph, save, projection).inputs[0].endpointId, 31);
+    assert.equal(nodeConnections(graph, mute, projection).inputs.length, 0);
+    assert.equal(nodeConnections(graph, save).inputs[0].endpointId, 33);
+  }
+});
+
+test('omits dead-end inactive wires and stops on an inactive cycle', () => {
+  const a = { id: 1, mode: 4, inputs: [{ type: 'IMAGE', link: 4 }],
+    outputs: [{ type: 'IMAGE', links: [5, 6] }] };
+  const b = { id: 2, mode: 2, inputs: [{ type: 'IMAGE', link: 5 }],
+    outputs: [{ type: 'IMAGE', links: [4] }] };
+  const c = { id: 3, inputs: [{ type: 'IMAGE', link: 6 }, { type: 'IMAGE', link: 7 }] };
+  const d = { id: 4, mode: 4, inputs: [{ type: 'MASK' }], outputs: [{ type: 'IMAGE', links: [7] }] };
+  const nodes = [a, b, c, d];
+  const link = (origin_id, target_id, target_slot = 0) => ({ origin_id, origin_slot: 0, target_id, target_slot, type: 'IMAGE' });
+  const graph = { nodes, getNodeById: (id) => nodes.find((node) => node.id === id),
+    links: { 4: link(2, 1), 5: link(1, 2), 6: link(1, 3), 7: link(4, 3, 1) } };
+  const projection = inactiveProjection(graph);
+  assert.equal(projection.hidden.size, 4);
+  assert.equal(projection.shortcuts.size, 0);
+  assert.deepEqual(nodeConnections(graph, c, projection).inputs, []);
+});
+
+test('Go to skips an inactive pass-through inside a subgraph when the view is on', () => {
+  const { root, child, helper } = graphFixture();
+  helper.mode = 4;
+  const location = { graph: root, path: [] };
+  assert.deepEqual(connectionTargets(location, 1, false).map((target) => target.id), [21, 22]);
+  assert.deepEqual(connectionTargets(location, 1, false, true).map((target) => target.id), [12, 22]);
+  assert.equal(connectionTargets(location, 2, true, true)[0].id, 11);
+  const [shortcut] = inactiveProjection(child).shortcuts.values();
+  assert.deepEqual([shortcut.origin_id, shortcut.target_id], [-10, -20]);
 });

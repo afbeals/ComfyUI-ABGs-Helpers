@@ -1,5 +1,6 @@
 import { app } from '../../../scripts/app.js';
 import { findNode, navigateToNode, nodeConnections, nodeTitle, selectedNode } from './connections-graph.mjs';
+import { inactiveMode } from './connections-inactive.mjs';
 import { createLinkHighlighter } from './connections-highlight.mjs';
 import { createNavigator, targetLabel } from './connections-navigation.mjs';
 
@@ -48,7 +49,9 @@ function drawConnections(container) {
 
   function rowItem(row, graph, node) {
     const entry = element('li', 'abg-connections-row');
-    entry.title = `Link #${row.id}`;
+    entry.title = row.linkIds
+      ? `Workflow links ${row.linkIds.map((id) => `#${id}`).join(', ')}`
+      : `Link #${row.id}`;
     entry.classList.toggle('abg-connections-row-active', Boolean(row.mark));
     if (row.mark) entry.style.setProperty('--abg-connection-color', row.mark.color);
 
@@ -60,6 +63,12 @@ function drawConnections(container) {
       element('strong', '', row.title),
       element('span', 'abg-connections-meta', `${row.remoteSlot} · ${row.type}${row.boundary ? '' : ` · Node #${row.endpointId}`}${pinned}`),
     );
+    if (row.inactive) details.append(element('span', 'abg-connections-meta', row.inactive));
+    if (row.via) {
+      const via = row.upstream ? [...row.via].reverse() : row.via;
+      const names = via.map(({ title, mode }) => `${title} (${mode.toLowerCase()})`).join(' → ');
+      details.append(element('span', 'abg-connections-meta', `Via ${names}${row.muted ? ' · Visual only' : ''}`));
+    }
     const highlight = () => {
       highlighter.toggle(graph, node, row.id, 'highlight');
       refresh();
@@ -115,7 +124,7 @@ function drawConnections(container) {
     const node = selectedNode(canvas);
     const location = navigation.current();
     const history = navigation.status(location);
-    const { marks } = highlighter.sync();
+    const { marks, projection, skipInactive } = highlighter.sync();
     const hasMarks = highlighter.hasMarks();
     const focused = [...marks.values()].filter((mark) => mark.focused);
     const canPin = focused.length > 0;
@@ -125,17 +134,20 @@ function drawConnections(container) {
       return {
         ...row,
         mark: mark && { color: mark.color, focused: mark.focused, pinned: mark.pinned },
-        targets: navigation.targets(location, row, upstream),
+        inactive: projection ? null : inactiveMode(findNode(graph, row.endpointId)),
+        upstream,
+        targets: navigation.targets(location, row, upstream, skipInactive),
       };
     });
-    const connections = node && nodeConnections(graph, node);
+    const connections = node && nodeConnections(graph, node, projection);
     const data = node && {
       title: nodeTitle(node),
       id: node.id,
+      inactive: inactiveMode(node),
       inputs: decorate(connections.inputs, true),
       outputs: decorate(connections.outputs, false),
     };
-    const serialized = JSON.stringify({ data, history, hasMarks, canPin, allFocusedPinned }, (key, value) =>
+    const serialized = JSON.stringify({ data, history, hasMarks, canPin, allFocusedPinned, skipInactive }, (key, value) =>
       key === 'targets' ? value.map((target) => [target.id, targetLabel(target)]) : value,
     );
     if (previousGraph === graph && previousNode === node && previousData === serialized) return;
@@ -168,11 +180,28 @@ function drawConnections(container) {
     });
     markActions.append(pin, clear);
     toolbar.append(markActions);
-    const fragments = [toolbar];
+    const filterBar = element('div', 'abg-connections-view');
+    const skip = action('Skip inactive nodes', 'skip-inactive');
+    skip.setAttribute('aria-pressed', String(skipInactive));
+    skip.title = 'Show compatible shortcut wires around muted and bypassed nodes';
+    skip.addEventListener('click', () => {
+      highlighter.toggleInactiveNodes();
+      refresh();
+    });
+    filterBar.append(skip);
+    if (skipInactive) {
+      filterBar.append(element('span', 'abg-connections-meta', 'Dashed wires show shortcuts. Muted paths are visual only.'));
+    }
+    const fragments = [toolbar, filterBar];
     if (!data) {
       fragments.push(element('p', 'abg-connections-meta', 'Select one node to inspect its connections.'));
     } else {
-      fragments.push(element('p', 'abg-connections-meta', `${data.title} · Node #${data.id}`));
+      fragments.push(element('p', 'abg-connections-meta',
+        `${data.title} · Node #${data.id}${data.inactive ? ` · ${data.inactive}` : ''}`,
+      ));
+      if (skipInactive && data.inactive) {
+        fragments.push(element('p', 'abg-connections-meta', 'Turn off Skip inactive nodes to inspect this node’s wires.'));
+      }
       for (const [label, rows] of [['Inputs', data.inputs], ['Outputs', data.outputs]]) {
         const section = element('section', 'abg-connections-section');
         section.append(element('h3', '', `${label} (${rows.length})`));

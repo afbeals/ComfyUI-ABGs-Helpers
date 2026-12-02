@@ -1,5 +1,7 @@
 import { findLink, findNode, navigateToNode, nodeTitle, selectedNode } from './connections-graph.mjs';
 
+import { inactiveMode, inactiveProjection } from './connections-inactive.mjs';
+
 export function graphRoot(graph) {
   return graph?.rootGraph ?? graph;
 }
@@ -24,7 +26,7 @@ function outsideLinks(host, input, index) {
   return ids.filter((id) => id != null);
 }
 
-function walkEndpoint(location, link, upstream, traversed = []) {
+function walkEndpoint(location, link, upstream, projections, traversed = []) {
   const { graph, path } = location;
   const id = upstream ? link.origin_id : link.target_id;
   const index = upstream ? link.origin_slot : link.target_slot;
@@ -32,10 +34,18 @@ function walkEndpoint(location, link, upstream, traversed = []) {
   const seen = [...traversed, { graph, id, index }];
   const node = findNode(graph, id);
 
+  if (projections && inactiveMode(node)) {
+    if (!projections.has(graph)) projections.set(graph, inactiveProjection(graph));
+    const { shortcuts } = projections.get(graph);
+    return [...shortcuts.values()]
+      .filter((shortcut) => shortcut.linkIds.some((id) => id === link.id || findLink(graph, id) === link))
+      .flatMap((shortcut) => walkEndpoint(location, shortcut, upstream, projections, seen));
+  }
+
   if (node?.subgraph) {
     const inner = { graph: node.subgraph, path: [...path, { graph, host: node }] };
     const targets = boundaryLinks(node, !upstream, index)
-      .flatMap((wire) => walkEndpoint(inner, wire, upstream, seen));
+      .flatMap((wire) => walkEndpoint(inner, wire, upstream, projections, seen));
     if (targets.length) return targets;
   }
   if (node) return [{ ...location, id: node.id }];
@@ -47,13 +57,13 @@ function walkEndpoint(location, link, upstream, traversed = []) {
   return outsideLinks(parent.host, upstream, index)
     .map((outerId) => findLink(outside.graph, outerId))
     .filter(Boolean)
-    .flatMap((wire) => walkEndpoint(outside, wire, upstream, seen));
+    .flatMap((wire) => walkEndpoint(outside, wire, upstream, projections, seen));
 }
 
-export function connectionTargets(location, id, upstream) {
+export function connectionTargets(location, id, upstream, skipInactive = false) {
   const link = findLink(location.graph, id);
   if (!link) return [];
-  const targets = walkEndpoint(location, link, upstream);
+  const targets = walkEndpoint(location, link, upstream, skipInactive ? new Map() : null);
   return targets.filter((target, index) => targets.findIndex((other) =>
     sameLocation(other, target),
   ) === index);
@@ -195,13 +205,14 @@ export function createNavigator(getCanvas, onJump) {
 
   return {
     current,
-    targets(location, row, upstream) {
+    targets(location, row, upstream, skipInactive) {
       if (!location.path) {
         // A shared subgraph opened without an instance breadcrumb can still inspect direct links.
         const node = findNode(location.graph, row.endpointId);
         return node ? [{ ...location, id: node.id }] : [];
       }
-      return connectionTargets(location, row.id, upstream);
+      const physicalId = upstream ? row.linkIds?.[0] : row.linkIds?.at(-1);
+      return connectionTargets(location, physicalId ?? row.id, upstream, skipInactive);
     },
     status(location) {
       return { back: Boolean(lastValid(back, location)), forward: Boolean(lastValid(forward, location)) };

@@ -36,8 +36,8 @@ const path = (y) => {
   return wire;
 };
 const links = {
-  9: { origin_id: 1, origin_slot: 0, target_id: 2, target_slot: 0, type: 'IMAGE', path: path(45) },
-  10: { origin_id: 2, origin_slot: 0, target_id: 3, target_slot: 0, type: 'IMAGE', path: path(90) },
+  9: { id: 9, origin_id: 1, origin_slot: 0, target_id: 2, target_slot: 0, type: 'IMAGE', path: path(45) },
+  10: { id: 10, origin_id: 2, origin_slot: 0, target_id: 3, target_slot: 0, type: 'IMAGE', path: path(90) },
 };
 const graph = { getNodeById: (id) => ({ 1: loader, 2: save, 3: preview })[id] };
 const canvas = {
@@ -45,9 +45,12 @@ const canvas = {
   canvas: document.querySelector('#canvas-host canvas'),
   ds: { scale: 1, offset: [0, 0] },
   centerOnNode(node) { window.centeredOn = node.id; },
+  renderLink(ctx, start, end, link) {
+    ctx.stroke(link.path);
+  },
   drawConnections(ctx) {
     ctx.lineWidth = 4;
-    for (const link of Object.values(links)) ctx.stroke(link.path);
+    for (const link of Object.values(links)) this.renderLink(ctx, null, null, link);
   },
   setDirty() {
     const ctx = this.canvas.getContext('2d');
@@ -87,6 +90,20 @@ if (location.search.includes('subgraph')) {
       detail: { subgraph: next, closingGraph, fromNode },
     }));
   };
+}
+if (location.search.includes('skip')) {
+  save.mode = 4;
+  loader.getOutputPos = () => [20, 25];
+  preview.getInputPos = () => [220, 25];
+  const source = {id: 4, outputs: [{links: [11]}]};
+  const target = {id: 5, inputs: [{link: 11}]};
+  links[11] = {id: 11, origin_id: 4, origin_slot: 0, target_id: 5, target_slot: 0, path: path(120)};
+  graph.nodes = [loader, save, preview, source, target];
+  graph.getNodeById = (id) => graph.nodes.find((node) => node.id === id);
+  if (legacy) canvas.selectNode(preview);
+  else canvas.selectItems([preview]);
+  canvas.setDirty();
+  window.changeIntermediateMode = (mode) => { save.mode = mode; };
 }
 window.pixel = (selector, y) => {
   const layer = document.querySelector(selector);
@@ -221,6 +238,42 @@ async def run():
                     "document.querySelector('#sidebar').hidden = false;"
                 )
                 await expect(page.locator("#sidebar").get_by_text("Load Image · Node #1")).to_be_visible()
+                assert not errors, errors
+                await page.close()
+            for mode in ("modern", "legacy"):
+                page = await browser.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                await page.goto(f"http://127.0.0.1:{port}/?{mode}&skip")
+                await page.get_by_role("tab", name="Connections").click()
+                panel = page.get_by_role("tabpanel", name="Connections")
+                skip = panel.get_by_role("button", name="Skip inactive nodes", exact=True)
+                await expect(skip).to_have_attribute("aria-pressed", "false")
+                await expect(panel.get_by_text("Bypassed", exact=True)).to_be_visible()
+                await expect(panel.get_by_role("button", name="Go to Save Image, node #2")).to_be_visible()
+                await skip.click()
+                await expect(skip).to_have_attribute("aria-pressed", "true")
+                await expect(panel.get_by_text("Via Save Image (bypassed)", exact=True)).to_be_visible()
+                await expect(panel.get_by_role("button", name="Go to Load Image, node #1")).to_be_visible()
+                await page.wait_for_function("window.rgba(24, 25)[3] > 0")
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 45)") == 0
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") == 0
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 120)") > 0
+
+                await page.evaluate("window.changeIntermediateMode(2)")
+                await expect(panel.get_by_text("Via Save Image (muted) · Visual only", exact=True)).to_be_visible()
+                await panel.get_by_role("button", name="Focus connection to Load Image, node #1").click()
+                await expect(panel.get_by_role("button", name="Pin focused", exact=True)).to_be_enabled()
+                await panel.get_by_role("button", name="Go to Load Image, node #1").click()
+                await expect(panel.get_by_text("Load Image · Node #1")).to_be_visible()
+                await expect(panel.get_by_role("button", name="Go to Preview Image, node #3")).to_be_visible()
+
+                await skip.click()
+                await expect(skip).to_have_attribute("aria-pressed", "false")
+                await expect(panel.get_by_role("button", name="Go to Save Image, node #2")).to_be_visible()
+                await expect(page.locator(".abg-connections-overlay")).to_have_count(0)
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 45)") > 0
+                assert await page.evaluate("window.pixel('#canvas-host canvas', 90)") > 0
                 assert not errors, errors
                 await page.close()
             page = await browser.new_page()
