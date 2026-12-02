@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { navigateToNode, nodeConnections, selectedNode } from '../web/js/connections-graph.mjs';
 
+import { createLinkHighlighter } from '../web/js/connections-highlight.mjs';
 import { connectionTargets, createNavigator } from '../web/js/connections-navigation.mjs';
 
 const loader = { id: 1, title: 'Image Loader', outputs: [{ name: 'IMAGE' }] };
@@ -121,4 +122,25 @@ test('history retraces cross-graph jumps and opens the subgraph through its host
   assert.equal(canvas.graph, root);
   assert.equal(await nav.forward(), true);
   assert.deepEqual(entries, [21, 11, 21]);
+});
+
+test('assigns unique colors to ten focused wires and generates colors for additional wires', (t) => {
+  const originalFrame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  t.after(() => {
+    if (originalFrame) globalThis.requestAnimationFrame = originalFrame;
+    else delete globalThis.requestAnimationFrame;
+  });
+  const node = { id: 1 };
+  const links = Array.from({ length: 12 }, (_, index) => ({
+    origin_id: node.id, origin_slot: 0, target_id: index + 2, target_slot: 0,
+  }));
+  const graph = { getNodeById: (id) => id === node.id ? node : null, getLink: (id) => links[id] };
+  const canvas = { graph, selectedItems: new Set([node]) };
+  const highlighter = createLinkHighlighter(() => canvas);
+  links.forEach((_, index) => highlighter.toggle(graph, node, index, 'focused'));
+  const colors = [...highlighter.sync().marks.values()].map((mark) => mark.color);
+  assert.equal(colors.length, 12);
+  assert.equal(new Set(colors).size, 12);
+  assert.ok(colors.slice(0, 10).every((color) => color.startsWith('#')));
 });

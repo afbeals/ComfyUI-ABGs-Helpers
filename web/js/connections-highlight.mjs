@@ -41,10 +41,13 @@ function fallbackPath(graph, link, bends) {
   return path;
 }
 
-const colors = ['#51d9ff', '#ff9f75', '#be9dff', '#8ce99a', '#ffd86b', '#ff8fb7', '#6ee7d5', '#9fb9ff'];
+const colors = [
+  '#51d9ff', '#ff9f75', '#be9dff', '#8ce99a', '#ffd86b',
+  '#ff8fb7', '#6ee7d5', '#9fb9ff', '#ff646a', '#c7ea5b',
+];
 
 function connectionColor(index) {
-  return colors[index] ?? `hsl(${Math.round(index * 137.508) % 360} 85% 67%)`;
+  return colors[index] ?? `hsl(${((index * 137.508) % 360).toFixed(2)} 85% 67%)`;
 }
 
 function wireSignature(link) {
@@ -262,12 +265,20 @@ export function createLinkHighlighter(getCanvas) {
         const marks = marksByGraph.get(graph) ?? new Map();
         const mark = marks.get(id) ?? style;
         if (hasTransientHighlight) transient = undefined;
-        mark[mode] = !mark[mode];
+        mark.focused = !mark.focused;
         if (mark.focused || mark.pinned) marks.set(id, mark);
         else marks.delete(id);
         if (marks.size) marksByGraph.set(graph, marks);
         else marksByGraph.delete(graph);
       }
+      sync();
+    },
+    pinFocused() {
+      const { graph } = sync();
+      const focused = [...(marksByGraph.get(graph)?.values() ?? [])].filter((mark) => mark.focused);
+      if (!focused.length) return;
+      const pin = focused.some((mark) => !mark.pinned);
+      for (const mark of focused) mark.pinned = pin;
       sync();
     },
     clearHighlight() {

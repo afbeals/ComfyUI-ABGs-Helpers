@@ -55,9 +55,10 @@ function drawConnections(container) {
     const details = button('', 'abg-connections-detail');
     details.dataset.connectionAction = `highlight-${row.id}`;
     details.setAttribute('aria-pressed', String(Boolean(row.mark)));
+    const pinned = row.mark?.pinned ? ' · Pinned' : '';
     details.append(
       element('strong', '', row.title),
-      element('span', 'abg-connections-meta', `${row.remoteSlot} · ${row.type}${row.boundary ? '' : ` · Node #${row.endpointId}`}`),
+      element('span', 'abg-connections-meta', `${row.remoteSlot} · ${row.type}${row.boundary ? '' : ` · Node #${row.endpointId}`}${pinned}`),
     );
     const highlight = () => {
       highlighter.toggle(graph, node, row.id, 'highlight');
@@ -74,17 +75,15 @@ function drawConnections(container) {
     entry.append(details);
 
     const controls = element('div', 'abg-connections-controls');
-    for (const [label, mode] of [['Focus', 'focused'], ['Pin', 'pinned']]) {
-      const toggle = action(label, `${mode}-${row.id}`);
-      toggle.setAttribute('aria-pressed', String(Boolean(row.mark?.[mode])));
-      const endpoint = row.boundary ? row.title : `${row.title}, node #${row.endpointId}`;
-      toggle.setAttribute('aria-label', `${label} connection to ${endpoint}`);
-      toggle.addEventListener('click', () => {
-        highlighter.toggle(graph, node, row.id, mode);
-        refresh();
-      });
-      controls.append(toggle);
-    }
+    const focus = action('Focus', `focus-${row.id}`);
+    focus.setAttribute('aria-pressed', String(Boolean(row.mark?.focused)));
+    const endpoint = row.boundary ? row.title : `${row.title}, node #${row.endpointId}`;
+    focus.setAttribute('aria-label', `Focus connection to ${endpoint}`);
+    focus.addEventListener('click', () => {
+      highlighter.toggle(graph, node, row.id, 'focused');
+      refresh();
+    });
+    controls.append(focus);
 
     function goButton(target, text, index) {
       const go = action(text, `go-${row.id}-${index}`);
@@ -118,6 +117,9 @@ function drawConnections(container) {
     const history = navigation.status(location);
     const { marks } = highlighter.sync();
     const hasMarks = highlighter.hasMarks();
+    const focused = [...marks.values()].filter((mark) => mark.focused);
+    const canPin = focused.length > 0;
+    const allFocusedPinned = canPin && focused.every((mark) => mark.pinned);
     const decorate = (rows, upstream) => rows.map((row) => {
       const mark = marks.get(row.id);
       return {
@@ -133,7 +135,7 @@ function drawConnections(container) {
       inputs: decorate(connections.inputs, true),
       outputs: decorate(connections.outputs, false),
     };
-    const serialized = JSON.stringify({ data, history, hasMarks }, (key, value) =>
+    const serialized = JSON.stringify({ data, history, hasMarks, canPin, allFocusedPinned }, (key, value) =>
       key === 'targets' ? value.map((target) => [target.id, targetLabel(target)]) : value,
     );
     if (previousGraph === graph && previousNode === node && previousData === serialized) return;
@@ -149,6 +151,14 @@ function drawConnections(container) {
       control.addEventListener('click', () => void jump(navigation[key]));
       toolbar.append(control);
     }
+    const markActions = element('div', 'abg-connections-mark-actions');
+    const pin = action(allFocusedPinned ? 'Unpin focused' : 'Pin focused', 'pin');
+    pin.disabled = !canPin;
+    pin.title = canPin ? 'Apply to all focused connections in this graph' : 'Focus a connection to pin it';
+    pin.addEventListener('click', () => {
+      highlighter.pinFocused();
+      refresh();
+    });
     const clear = action('Clear', 'clear');
     clear.title = 'Clear all focused, pinned, and highlighted connections';
     clear.disabled = !hasMarks;
@@ -156,7 +166,8 @@ function drawConnections(container) {
       highlighter.clear();
       refresh();
     });
-    toolbar.append(clear);
+    markActions.append(pin, clear);
+    toolbar.append(markActions);
     const fragments = [toolbar];
     if (!data) {
       fragments.push(element('p', 'abg-connections-meta', 'Select one node to inspect its connections.'));

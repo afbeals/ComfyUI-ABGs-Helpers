@@ -116,6 +116,7 @@
 }
 
 .abg-connections-history,
+.abg-connections-mark-actions,
 .abg-connections-controls {
   display: flex;
   align-items: start;
@@ -124,6 +125,7 @@
 
 .abg-connections-history {
   margin-bottom: 0.65rem;
+  flex-wrap: wrap;
 }
 
 .abg-connections-controls {
@@ -132,7 +134,7 @@
   max-width: 60%;
 }
 
-.abg-connections-history [data-connection-action="clear"] {
+.abg-connections-mark-actions {
   margin-inline-start: auto;
 }
 
